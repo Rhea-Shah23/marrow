@@ -1,2 +1,135 @@
 # marrow
-A dependency-free C11 LLM inference engine for Apple Silicon whose JIT writes its own ARM64 kernels, then beats the ones we wrote by hand.
+
+A dependency-free LLM inference engine for Apple Silicon that compiles its own ARM64 kernels at
+runtime.
+
+Producing a single token from a 3B-parameter model requires reading every weight in the model out
+of RAM and doing two arithmetic operations with each one. At 4-bit precision that is 1.9 GB of
+memory traffic per token. The arithmetic is trivial. The traffic is not.
+
+So memory bandwidth, not compute, sets the speed limit:
+
+```
+tokens/sec  ≤  memory bandwidth ÷ model size
+```
+
+Nothing beats that bound — not a better algorithm, not more threads, not a faster inner loop. The
+only honest way to describe an inference engine is by how close it gets to it.
+
+marrow gets close. C11, linking nothing but libc, with the kernels that matter emitted as machine
+code at load time and tuned by search on the machine that will run them.
+
+## Goals
+
+Three claims, each falsifiable, each measured on an M4:
+
+**Reach 80% or more of the machine's memory bandwidth during decode.** Bandwidth is measured on the
+hardware, not read off a spec sheet — Apple quotes a figure for the whole SoC that is shared with
+the GPU, and the CPU cluster alone reaches meaningfully less. A naive implementation lands near
+25%. The distance between those two numbers is the project.
+
+**Beat hand-written NEON with generated code.** The kernel gets written twice: once by hand in
+intrinsics, benchmarked to fix a number, and then again by a compiler that runs at model load time.
+The generated version has to win on the same hardware at identical output.
+
+**Match or beat `llama.cpp` at equal output quality.** Same model file, same quantization, and
+perplexity reported alongside every speed figure.
+
+## How results are reported
+
+Committing to this in advance, because it is easy to be rigorous before there are numbers and hard
+afterward.
+
+- **Speed is a fraction of measured bandwidth**, never raw tok/s. A throughput figure means nothing
+  without the ceiling it is measured against.
+- **Every speed claim carries a perplexity number.** Quantization trades accuracy for bandwidth, so
+  a speedup at unmeasured quality is not a result. Measured on wikitext-2 with the same file and
+  chunk size `llama-perplexity` uses, so the comparison is exact rather than approximate.
+- **Prefill and decode are never blended.** They are limited by different things — arithmetic and
+  bandwidth respectively — and one averaged number hides the only interesting part.
+- **Optimizations that failed are published with their numbers.** The hardware prefetcher likely
+  makes software prefetch a no-op here. That belongs in the writeup as much as anything that
+  worked.
+
+## Scope
+
+In: GGUF parsing, byte-level BPE, the Llama forward pass, Q8_0 and Q4_0 quantization, a threaded
+decode path, an ARM64 JIT with an autotuner, and a prefill path.
+
+Out: no GPU backend, since Metal is a different project with a different bottleneck. No serving
+layer — batch size 1 throughout. Llama architecture only. No training or fine-tuning. No x86 and no
+portability layer; the point is to fit one machine exactly.
+
+The JIT compiles one narrow family of tensor kernels. It is not a language.
+
+## Timeline
+
+Ten phases. Each has an exit criterion it has to meet before the next begins — the full versions
+are in [docs/SPEC.md](docs/SPEC.md).
+
+| # | Phase | Exit criterion | Status |
+|---|---|---|---|
+| 1 | Loader, tokenizer, fp32 forward pass | Coherent text; logits match PyTorch | **current** |
+| 2 | Measurement harness and roofline | Bandwidth measured; ceiling predicted in writing | |
+| 3 | Quantization, hand-written NEON kernel | Perplexity table; a number for the JIT to beat | |
+| 4 | Threading and memory | 70% of measured bandwidth | |
+| 5 | ARM64 assembler | Generated code runs; encoder verified instruction by instruction | |
+| 6 | JIT the decode kernel | Beats the hand-written baseline | |
+| 7 | Kernel IR, schedules, autotuner | Search beats the hand-picked schedule | |
+| 8 | Prefill | Within 2× of llama.cpp; TTFT reported separately | |
+| 9 | Fusion pass and final optimization | 80% of measured bandwidth | |
+| 10 | The writeup | Every number reproducible from a clean checkout | |
+
+## Progress
+
+*Updated at each phase boundary.*
+
+**Phase 1 — loader, tokenizer, fp32 forward pass.** In progress.
+
+Groundwork is done. The target machine is characterized (M4, 4 performance cores, 6 efficiency,
+16 GB unified memory, 128-byte cache lines, 16 KB pages, with `SDOT`, `SMMLA` and `SME` all
+present). The reference environment is up, weights are fetched, and the GGUF header validates —
+version 3, 147 tensors, 30 metadata pairs.
+
+Two findings already worth recording, both of which would have cost debugging time later:
+
+- Llama 3.2 applies frequency scaling to RoPE (`rope_type: llama3`, factor 32) to reach context
+  beyond 8192. Ignoring it produces correct short-context output and silently degrades long
+  context.
+- The GGUF file carries 147 tensors where the safetensors release carries 146. The converter
+  materialized a separate `output.weight` despite the config declaring tied embeddings, so the
+  loader has to handle both layouts and the fp32 reference has to match whichever it finds.
+
+Next: GGUF metadata and tensor-table parsing, verified by dumping the file and diffing against the
+reference config.
+
+The bandwidth ceiling this project is measured against gets established in Phase 2. Until then,
+the estimate from Apple's advertised 120 GB/s puts a 4-bit 3B model somewhere near 30-45 tok/s;
+that number is a placeholder and will be replaced by a measurement.
+
+## Running
+
+```sh
+./tools/machine.sh          # hardware facts every performance target is a ratio against
+./tools/fetch_model.sh      # weights, into models/ -- resumable, ~5 GB
+./tools/setup_env.sh        # torch + transformers, used only by the differential tests
+```
+
+The Python environment is not a dependency of the engine. It exists so the C has a second opinion
+to be checked against — logits against PyTorch, tokenizer output against HuggingFace — and never
+appears on a build or benchmark path.
+
+## Layout
+
+```
+src/            the engine
+  kernels_ref.c   scalar reference. Slow, obvious, never optimized, always correct
+  jit/            ARM64 assembler, kernel IR, autotuner
+bench/          bandwidth measurement and the latency harness
+tools/          setup, and the differential tests against PyTorch
+docs/           SPEC.md, the plan. NOTES.md, the background needed to read the code
+```
+
+## License
+
+MIT.
