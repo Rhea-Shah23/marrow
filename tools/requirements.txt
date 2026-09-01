@@ -1,0 +1,9 @@
+# Reference implementations for the differential tests. None of this is a
+# dependency of the engine -- marrow itself links nothing but libc. This exists
+# purely to have a second opinion to check the C against, and it should never
+# appear in a build recipe or a benchmark path.
+
+torch>=2.6
+transformers>=4.46
+safetensors>=0.4
+numpy>=2.0

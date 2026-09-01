@@ -62,3 +62,7 @@ models/
 
 # Build output
 build/
+
+# Python environment for the differential tests, built by tools/setup_env.sh
+.venv/
+__pycache__/
