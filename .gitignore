@@ -53,3 +53,12 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# macOS
+.DS_Store
+
+# Model weights and eval corpora, fetched by tools/fetch_model.sh
+models/
+
+# Build output
+build/
