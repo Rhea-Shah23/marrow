@@ -1,4 +1,5 @@
 #include "gguf.h"
+#include "vocab.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -109,15 +110,105 @@ static int cmd_dump(const char *path)
     return 0;
 }
 
+static const char *token_class(int32_t t)
+{
+    switch (t) {
+    case TOKEN_NORMAL:  return "normal";
+    case TOKEN_UNKNOWN: return "unknown";
+    case TOKEN_CONTROL: return "control";
+    case TOKEN_USER:    return "user";
+    case TOKEN_UNUSED:  return "unused";
+    case TOKEN_BYTE:    return "byte";
+    default:            return "?";
+    }
+}
+
+static void show_token(const vocab *v, uint32_t id)
+{
+    if (id >= v->n_tokens) {
+        printf("  %-8u (out of range)\n", id);
+        return;
+    }
+    printf("  %-8u %-8s '%.*s'\n", id, token_class(v->types[id]),
+           (int)v->tokens[id].len, v->tokens[id].data);
+}
+
+static int cmd_vocab(const char *path)
+{
+    gguf_file f;
+    vocab v;
+    uint32_t collisions = 0;
+
+    if (gguf_open(&f, path) != 0)
+        return 1;
+    if (vocab_load(&v, &f) != 0) {
+        gguf_close(&f);
+        return 1;
+    }
+
+    printf("tokens        %u\n", v.n_tokens);
+    printf("merges        %u\n", v.n_merges);
+    printf("text table    %u slots, %.0f%% full\n",
+           v.text_mask + 1, 100.0 * v.n_tokens / (v.text_mask + 1));
+    printf("pair table    %u slots, %u of %u rules installed\n",
+           v.pair_mask + 1, v.n_pairs, v.n_merges);
+
+    /* Every token must be findable by its own text. A miss here means the
+     * table is wrong in a way that would silently corrupt tokenization. */
+    for (uint32_t i = 0; i < v.n_tokens; i++)
+        if (vocab_lookup(&v, v.tokens[i].data, v.tokens[i].len) < 0)
+            collisions++;
+    printf("unfindable    %u\n", collisions);
+
+    /* One number covering every token in id order. Comparing this against the
+     * same computation over tokenizer.json checks all 128k entries at once,
+     * which eyeballing a sample does not. */
+    {
+        uint64_t h = 0xcbf29ce484222325u;
+
+        for (uint32_t i = 0; i < v.n_tokens; i++) {
+            const gguf_str *t = &v.tokens[i];
+
+            for (size_t k = 0; k < t->len; k++) {
+                h ^= (uint8_t)t->data[k];
+                h *= 0x100000001b3u;
+            }
+            h ^= 0xff;                  /* separator, so "ab"+"c" != "a"+"bc" */
+            h *= 0x100000001b3u;
+        }
+        printf("vocab digest  %016llx\n", (unsigned long long)h);
+    }
+
+    printf("\nspecial\n");
+    show_token(&v, v.bos_id);
+    show_token(&v, v.eos_id);
+
+    printf("\nfirst tokens\n");
+    for (uint32_t i = 0; i < 4; i++)
+        show_token(&v, i);
+
+    printf("\nbyte encoding\n");
+    printf("  ' ' (0x20) -> U+%04X\n", v.byte_to_cp[0x20]);
+    printf("  'A' (0x41) -> U+%04X\n", v.byte_to_cp[0x41]);
+    printf("  0x00       -> U+%04X\n", v.byte_to_cp[0x00]);
+
+    vocab_free(&v);
+    gguf_close(&f);
+    return 0;
+}
+
 static void usage(void)
 {
-    fprintf(stderr, "usage: marrow dump <model.gguf>\n");
+    fprintf(stderr, "usage: marrow dump  <model.gguf>\n"
+                    "       marrow vocab <model.gguf>\n");
 }
 
 int main(int argc, char **argv)
 {
-    if (argc >= 2 && strcmp(argv[1], "dump") == 0 && argc == 3)
+    if (argc == 3 && strcmp(argv[1], "dump") == 0)
         return cmd_dump(argv[2]);
+    if (argc == 3 && strcmp(argv[1], "vocab") == 0)
+        return cmd_vocab(argv[2]);
 
     usage();
     return 2;
