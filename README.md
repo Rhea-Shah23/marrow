@@ -93,12 +93,14 @@ version 3, 147 tensors, 30 metadata pairs.
 
 Two findings already worth recording, both of which would have cost debugging time later:
 
-- Llama 3.2 applies frequency scaling to RoPE (`rope_type: llama3`, factor 32) to reach context
-  beyond 8192. Ignoring it produces correct short-context output and silently degrades long
-  context.
-- The GGUF file carries 147 tensors where the safetensors release carries 146. The converter
-  materialized a separate `output.weight` despite the config declaring tied embeddings, so the
-  loader has to handle both layouts and the fp32 reference has to match whichever it finds.
+- The GGUF file carries 147 tensors to the safetensors release's 146, and the extra one explains
+  something else. Llama 3.2 scales its RoPE frequencies to reach context past 8192, but no GGUF
+  publisher writes the scaling parameters as metadata. They precompute a per-dimension divisor and
+  ship it as a tensor, `rope_freqs.weight`. Dividing the base frequencies by it reproduces
+  HuggingFace's scaled values to within float32 precision, so reading 32 floats is enough to match
+  both references at once.
+- `output.weight` is genuinely absent. Embeddings are tied, and the output projection reuses
+  `token_embd.weight`.
 
 Next: GGUF metadata and tensor-table parsing, verified by dumping the file and diffing against the
 reference config.

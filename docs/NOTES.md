@@ -218,10 +218,33 @@ is 500000 for Llama 3, not the 10000 used by earlier models — read it from met
 RoPE applies to q and k only, never to v, and it applies per-head across `head_dim`, not across
 the full `d_model`.
 
-> **Careful:** Llama 3.1 and 3.2 also apply *frequency scaling* to RoPE to extend context beyond
-> the original 8192. GGUF stores the scaling parameters. If you ignore them the model works fine at
-> short context and degrades at long context, which is exactly the kind of bug that survives your
-> tests and shows up in the demo. Implement it in Week 1 or write yourself a loud TODO.
+Llama 3.1 and 3.2 also apply *frequency scaling* to RoPE to reach context beyond the original
+8192. This is worth understanding properly, because the obvious assumption about where it lives is
+wrong.
+
+HuggingFace describes it in `config.json` as `rope_scaling: {rope_type: llama3, factor: 32,
+low_freq_factor: 1, high_freq_factor: 4, original_max_position_embeddings: 8192}` and applies a
+piecewise rule: leave short-wavelength dimensions alone, divide long-wavelength ones by the factor,
+interpolate across the band between. For head_dim 64 at base 500000 that leaves 15 of the 32
+dimension pairs untouched and scales the other 17.
+
+**GGUF stores none of those parameters.** No `llama.rope.scaling.*` key appears in files from any
+publisher — checked across two independent conversions. Instead the converter evaluates the rule
+ahead of time and ships the result as a tensor, `rope_freqs.weight`, holding head_dim/2 floats. It
+is a per-dimension *divisor*, not a frequency:
+
+```
+    inv_freq[i] = (1 / freq_base^(2i/head_dim)) / rope_freqs.weight[i]
+```
+
+Its values for the 1B are 1.0 across the first 15 pairs, then 1.65, 3.29, 9.67, then 32.0 for the
+rest. Applying it reproduces HuggingFace's scaled frequencies to a relative error of 2e-7, which is
+float32 round-tripping and nothing more.
+
+So there is no scaling algorithm to port — read the tensor and divide. The reason to understand it
+anyway is that ignoring the tensor gives correct output at short context and silently degrades at
+long context. At position 1 the angle error is 0.0006 radians and no test would catch it; by
+position 512 it is 4.9% of a full rotation.
 
 **Grouped-query attention.** There are `n_heads` query heads but only `n_kv_heads` key/value heads,
 and each KV head is shared by `n_heads / n_kv_heads` query heads. For the 1B that's 32 query heads
@@ -323,6 +346,7 @@ Predictable, once you know the scheme:
 
 ```
     token_embd.weight
+    rope_freqs.weight          (rope scaling divisors, see section 3)
     blk.{i}.attn_norm.weight
     blk.{i}.attn_q.weight
     blk.{i}.attn_k.weight
@@ -333,7 +357,9 @@ Predictable, once you know the scheme:
     blk.{i}.ffn_up.weight
     blk.{i}.ffn_down.weight
     output_norm.weight
-    output.weight              (absent when embeddings are tied)
+    output.weight              (absent when embeddings are tied, which is the
+                                case for Llama-3.2 1B and 3B: fall back to
+                                token_embd.weight for the output projection)
 ```
 
 ### The dimension-order trap
