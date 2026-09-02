@@ -216,6 +216,144 @@ static int read_metadata(gguf_file *f, cursor *c, const char *path)
     return 0;
 }
 
+/* Elements per block, and bytes per block.
+ *
+ * Quantized types store weights in fixed-size groups that share a scale, so a
+ * tensor's byte count is (elements / block) * bytes, never elements * width.
+ * Only the types we can actually read are here -- an unknown type is refused
+ * by name rather than sized by guess. */
+static int type_layout(uint32_t t, uint64_t *block, uint64_t *bytes)
+{
+    switch (t) {
+    case GGML_F32:  *block = 1;  *bytes = 4;  return 0;
+    case GGML_F16:  *block = 1;  *bytes = 2;  return 0;
+    case GGML_Q4_0: *block = 32; *bytes = 18; return 0;   /* fp16 scale + 32 nibbles */
+    case GGML_Q8_0: *block = 32; *bytes = 34; return 0;   /* fp16 scale + 32 int8 */
+    default:        return -1;
+    }
+}
+
+const char *ggml_type_name(uint32_t t)
+{
+    switch (t) {
+    case GGML_F32:  return "f32";
+    case GGML_F16:  return "f16";
+    case GGML_Q4_0: return "q4_0";
+    case GGML_Q8_0: return "q8_0";
+    default:        return "?";
+    }
+}
+
+static int read_tensors(gguf_file *f, cursor *c, const char *path)
+{
+    uint64_t align = 32;
+    const gguf_kv *kv = gguf_find(f, "general.alignment");
+
+    /* Alignment is optional and defaults to 32. A value that is not a power of
+     * two would make the padding arithmetic below meaningless. */
+    if (kv && (kv->type == GGUF_U32 || kv->type == GGUF_U64)) {
+        align = kv->val.u;
+        if (align == 0 || (align & (align - 1)) != 0) {
+            fprintf(stderr, "gguf: %s: alignment %llu is not a power of two\n",
+                    path, (unsigned long long)align);
+            return -1;
+        }
+    }
+
+    f->tensors = calloc(f->n_tensors, sizeof *f->tensors);
+    if (!f->tensors) {
+        fprintf(stderr, "gguf: out of memory for %llu tensors\n",
+                (unsigned long long)f->n_tensors);
+        return -1;
+    }
+
+    for (uint64_t i = 0; i < f->n_tensors; i++) {
+        gguf_tensor *t = &f->tensors[i];
+        uint64_t block, bytes, elems = 1;
+
+        t->name   = rd_str(c);
+        t->n_dims = rd_u32(c);
+        if (!c->ok)
+            break;
+
+        if (t->n_dims == 0 || t->n_dims > GGUF_MAX_DIMS) {
+            fprintf(stderr, "gguf: %s: tensor '%.*s' has %u dimensions\n",
+                    path, (int)t->name.len, t->name.data, t->n_dims);
+            return -1;
+        }
+        for (uint32_t d = 0; d < t->n_dims; d++) {
+            t->dims[d] = rd_u64(c);
+            /* Guard the running product rather than checking it afterwards --
+             * by then it has already wrapped. */
+            if (t->dims[d] == 0 || elems > UINT64_MAX / t->dims[d]) {
+                fprintf(stderr, "gguf: %s: tensor '%.*s' has an impossible shape\n",
+                        path, (int)t->name.len, t->name.data);
+                return -1;
+            }
+            elems *= t->dims[d];
+        }
+        t->type   = rd_u32(c);
+        t->offset = rd_u64(c);
+        if (!c->ok)
+            break;
+
+        if (type_layout(t->type, &block, &bytes) != 0) {
+            fprintf(stderr, "gguf: %s: tensor '%.*s' has unsupported type %u\n",
+                    path, (int)t->name.len, t->name.data, t->type);
+            return -1;
+        }
+        if (elems % block != 0) {
+            fprintf(stderr, "gguf: %s: tensor '%.*s' has %llu elements, "
+                            "not a multiple of the %llu-element block\n",
+                    path, (int)t->name.len, t->name.data,
+                    (unsigned long long)elems, (unsigned long long)block);
+            return -1;
+        }
+        t->n_elems = elems;
+        t->n_bytes = elems / block * bytes;
+    }
+
+    if (!c->ok) {
+        fprintf(stderr, "gguf: %s: tensor table is truncated\n", path);
+        return -1;
+    }
+
+    /* Tensor data begins at the next alignment boundary after the table. */
+    size_t used = (size_t)(c->p - f->base);
+    size_t start = (used + align - 1) & ~(size_t)(align - 1);
+
+    if (start > f->size) {
+        fprintf(stderr, "gguf: %s: no room for tensor data\n", path);
+        return -1;
+    }
+    f->data      = f->base + start;
+    f->data_size = f->size - start;
+
+    for (uint64_t i = 0; i < f->n_tensors; i++) {
+        gguf_tensor *t = &f->tensors[i];
+
+        if (t->offset > f->data_size || t->n_bytes > f->data_size - t->offset) {
+            fprintf(stderr, "gguf: %s: tensor '%.*s' runs past the end of the file\n",
+                    path, (int)t->name.len, t->name.data);
+            return -1;
+        }
+        t->data = f->data + t->offset;
+    }
+    return 0;
+}
+
+const gguf_tensor *gguf_tensor_find(const gguf_file *f, const char *name)
+{
+    size_t n = strlen(name);
+
+    for (uint64_t i = 0; i < f->n_tensors; i++) {
+        const gguf_tensor *t = &f->tensors[i];
+        if (t->name.len == n && memcmp(t->name.data, name, n) == 0)
+            return t;
+    }
+    return NULL;
+}
+
 const char *gguf_type_name(gguf_type t)
 {
     static const char *names[GGUF_TYPE_COUNT] = {
@@ -317,11 +455,14 @@ int gguf_open(gguf_file *f, const char *path)
 
     if (read_metadata(&out, &c, path) != 0)
         goto fail;
+    if (read_tensors(&out, &c, path) != 0)
+        goto fail;
 
     *f = out;
     return 0;
 
 fail:
+    free(out.tensors);
     free(out.kv);
     munmap((void *)out.base, out.size);
     close(out.fd);
@@ -330,6 +471,8 @@ fail:
 
 void gguf_close(gguf_file *f)
 {
+    free(f->tensors);
+    f->tensors = NULL;
     free(f->kv);
     f->kv = NULL;
 

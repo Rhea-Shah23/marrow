@@ -49,6 +49,32 @@ typedef struct {
     } val;
 } gguf_kv;
 
+/* ggml tensor types, numbered as they appear on disk. Only the four we can
+ * size are listed; anything else is rejected at load with its number, which is
+ * more useful than a silently wrong byte count. */
+typedef enum {
+    GGML_F32  = 0,
+    GGML_F16  = 1,
+    GGML_Q4_0 = 2,
+    GGML_Q8_0 = 8,
+} ggml_type;
+
+#define GGUF_MAX_DIMS 4
+
+typedef struct {
+    gguf_str name;
+    uint32_t type;
+    uint32_t n_dims;
+    uint64_t dims[GGUF_MAX_DIMS];
+
+    /* Offset is relative to the data section; data is the absolute pointer it
+     * resolves to, which is what every consumer actually wants. */
+    uint64_t       offset;
+    const uint8_t *data;
+    uint64_t       n_bytes;
+    uint64_t       n_elems;
+} gguf_tensor;
+
 typedef struct {
     const uint8_t *base;
     size_t         size;
@@ -58,7 +84,11 @@ typedef struct {
     uint64_t n_tensors;
     uint64_t n_kv;
 
-    gguf_kv *kv;                /* n_kv entries, owned */
+    gguf_kv     *kv;            /* n_kv entries, owned */
+    gguf_tensor *tensors;       /* n_tensors entries, owned */
+
+    const uint8_t *data;        /* start of the tensor data section */
+    size_t         data_size;
 } gguf_file;
 
 /* Both return 0 on success. On failure gguf_open has already written a reason
@@ -66,7 +96,9 @@ typedef struct {
 int  gguf_open(gguf_file *f, const char *path);
 void gguf_close(gguf_file *f);
 
-const char    *gguf_type_name(gguf_type t);
-const gguf_kv *gguf_find(const gguf_file *f, const char *key);
+const char        *gguf_type_name(gguf_type t);
+const char        *ggml_type_name(uint32_t t);
+const gguf_kv     *gguf_find(const gguf_file *f, const char *key);
+const gguf_tensor *gguf_tensor_find(const gguf_file *f, const char *name);
 
 #endif /* MARROW_GGUF_H */

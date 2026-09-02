@@ -47,6 +47,28 @@ static void print_value(const gguf_kv *kv)
     }
 }
 
+static void print_bytes(uint64_t n)
+{
+    if (n >= 1u << 30) printf("%6.1f GB", (double)n / (1u << 30));
+    else if (n >= 1u << 20) printf("%6.1f MB", (double)n / (1u << 20));
+    else if (n >= 1u << 10) printf("%6.1f KB", (double)n / (1u << 10));
+    else printf("%6" PRIu64 " B ", n);
+}
+
+static void print_dims(const gguf_tensor *t)
+{
+    int w = 0;
+
+    w += printf("[");
+    for (uint32_t d = 0; d < t->n_dims; d++)
+        w += printf("%s%" PRIu64, d ? ", " : "", t->dims[d]);
+    w += printf("]");
+
+    /* Pad so the byte counts line up in a column. */
+    for (; w < 20; w++)
+        printf(" ");
+}
+
 static int cmd_dump(const char *path)
 {
     gguf_file f;
@@ -66,6 +88,20 @@ static int cmd_dump(const char *path)
         printf("  %-40.*s %-4s  ", (int)kv->key.len, kv->key.data,
                gguf_type_name(kv->type));
         print_value(kv);
+        printf("\n");
+    }
+
+    printf("\ntensors (%" PRIu64 "), data section %.2f GB\n",
+           f.n_tensors, (double)f.data_size / 1e9);
+
+    for (uint64_t i = 0; i < f.n_tensors; i++) {
+        const gguf_tensor *t = &f.tensors[i];
+
+        printf("  %-28.*s %-5s ", (int)t->name.len, t->name.data,
+               ggml_type_name(t->type));
+        print_dims(t);
+        printf(" ");
+        print_bytes(t->n_bytes);
         printf("\n");
     }
 
