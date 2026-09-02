@@ -1,7 +1,51 @@
 #include "gguf.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Metadata values are printed one per line and are meant to be eyeballed
+ * against config.json, so anything long gets cut rather than wrapped. */
+#define VALUE_WIDTH 56
+
+static void print_str(gguf_str s)
+{
+    if (s.len <= VALUE_WIDTH) {
+        printf("%.*s", (int)s.len, s.data);
+        return;
+    }
+    printf("%.*s...", VALUE_WIDTH - 3, s.data);
+}
+
+static void print_value(const gguf_kv *kv)
+{
+    switch (kv->type) {
+    case GGUF_U8: case GGUF_U16: case GGUF_U32: case GGUF_U64:
+        printf("%" PRIu64, kv->val.u);
+        break;
+    case GGUF_BOOL:
+        printf("%s", kv->val.u ? "true" : "false");
+        break;
+    case GGUF_I8: case GGUF_I16: case GGUF_I32: case GGUF_I64:
+        printf("%" PRId64, kv->val.i);
+        break;
+    case GGUF_F32: case GGUF_F64:
+        printf("%g", kv->val.f);
+        break;
+    case GGUF_STRING:
+        print_str(kv->val.s);
+        break;
+    case GGUF_ARRAY:
+        /* The contents of a 128k-entry token list are not useful here. The
+         * element type and count are, since they are what the loader has to
+         * agree with. */
+        printf("%s[%" PRIu64 "]", gguf_type_name(kv->val.arr.type), kv->val.arr.n);
+        break;
+    default:
+        printf("?");
+        break;
+    }
+}
 
 static int cmd_dump(const char *path)
 {
@@ -13,8 +57,17 @@ static int cmd_dump(const char *path)
     printf("path      %s\n", path);
     printf("size      %.2f GB\n", (double)f.size / 1e9);
     printf("version   %u\n", f.version);
-    printf("tensors   %llu\n", (unsigned long long)f.n_tensors);
-    printf("metadata  %llu\n", (unsigned long long)f.n_kv);
+    printf("tensors   %" PRIu64 "\n", f.n_tensors);
+    printf("\nmetadata (%" PRIu64 ")\n", f.n_kv);
+
+    for (uint64_t i = 0; i < f.n_kv; i++) {
+        const gguf_kv *kv = &f.kv[i];
+
+        printf("  %-40.*s %-4s  ", (int)kv->key.len, kv->key.data,
+               gguf_type_name(kv->type));
+        print_value(kv);
+        printf("\n");
+    }
 
     gguf_close(&f);
     return 0;
