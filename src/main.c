@@ -1,3 +1,4 @@
+#include "forward.h"
 #include "gguf.h"
 #include "model.h"
 #include "tokenizer.h"
@@ -362,6 +363,104 @@ static int cmd_model(const char *path)
     return 0;
 }
 
+/* Runs a prompt and writes every position's logits to a file as raw f32,
+ * shaped [tokens][vocab]. Consumed by tools/compare_logits.py.
+ *
+ * This path uses the reference kernels throughout, so it converts an fp16
+ * weight to float for every multiply-accumulate. It is slow on purpose --
+ * correctness first, and this is the oracle the fast paths answer to. */
+static int cmd_logits(const char *path, const char *text, const char *out_path)
+{
+    gguf_file f;
+    model m;
+    vocab v;
+    state st;
+    tokens t = {0};
+    FILE *out = NULL;
+    int rc = 1;
+
+    if (gguf_open(&f, path) != 0)
+        return 1;
+    if (model_load(&m, &f) != 0)
+        goto close_file;
+    if (vocab_load(&v, &f) != 0)
+        goto free_model;
+    if (tokenize(&v, text, strlen(text), 1, &t) != 0) {
+        fprintf(stderr, "logits: tokenize failed\n");
+        goto free_vocab;
+    }
+    if (t.n == 0) {
+        fprintf(stderr, "logits: empty prompt\n");
+        goto free_tokens;
+    }
+    if (state_init(&st, &m, (uint32_t)t.n) != 0)
+        goto free_tokens;
+
+    if (out_path) {
+        out = fopen(out_path, "wb");
+        if (!out) {
+            fprintf(stderr, "logits: cannot write %s\n", out_path);
+            goto free_state;
+        }
+    }
+
+    for (size_t i = 0; i < t.n; i++) {
+        const float *l = forward(&st, t.ids[i], (uint32_t)i);
+
+        if (out && fwrite(l, sizeof *l, m.vocab, out) != m.vocab) {
+            fprintf(stderr, "logits: short write\n");
+            goto close_out;
+        }
+    }
+
+    /* Summarise the final position, which is the one that picks the next
+     * token, so a human can sanity check before running the full diff. */
+    {
+        const float *l = st.logits;
+        uint32_t top[5];
+
+        for (int k = 0; k < 5; k++) {
+            uint32_t best = 0;
+
+            for (uint32_t j = 1; j < m.vocab; j++) {
+                int seen = 0;
+
+                for (int q = 0; q < k; q++)
+                    seen |= top[q] == j;
+                if (!seen && l[j] > l[best])
+                    best = j;
+            }
+            top[k] = best;
+        }
+
+        printf("%zu tokens, %u logits each\n", t.n, m.vocab);
+        printf("top 5 at final position\n");
+        for (int k = 0; k < 5; k++) {
+            char buf[64];
+            size_t len = detokenize(&v, top[k], buf, sizeof buf);
+
+            printf("  %-8u %9.4f  '%.*s'\n", top[k], (double)l[top[k]],
+                   (int)len, buf);
+        }
+    }
+    rc = 0;
+
+close_out:
+    if (out)
+        fclose(out);
+free_state:
+    state_free(&st);
+free_tokens:
+    tokens_free(&t);
+free_vocab:
+    vocab_free(&v);
+free_model:
+    model_free(&m);
+close_file:
+    gguf_close(&f);
+    return rc;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -369,7 +468,8 @@ static void usage(void)
             "       marrow vocab    <model.gguf>\n"
             "       marrow model    <model.gguf>\n"
             "       marrow tokenize <model.gguf> <text>\n"
-            "       marrow tokenize <model.gguf> --file <records>\n");
+            "       marrow tokenize <model.gguf> --file <records>\n"
+            "       marrow logits   <model.gguf> <text> [out.f32]\n");
 }
 
 int main(int argc, char **argv)
@@ -380,6 +480,8 @@ int main(int argc, char **argv)
         return cmd_vocab(argv[2]);
     if (argc == 3 && strcmp(argv[1], "model") == 0)
         return cmd_model(argv[2]);
+    if ((argc == 4 || argc == 5) && strcmp(argv[1], "logits") == 0)
+        return cmd_logits(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if (argc == 4 && strcmp(argv[1], "tokenize") == 0)
         return cmd_tokenize(argv[2], argv[3], 0);
     if (argc == 5 && strcmp(argv[1], "tokenize") == 0

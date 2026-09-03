@@ -1,0 +1,144 @@
+#include "forward.h"
+#include "kernels.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int state_init(state *s, const model *m, uint32_t max_seq)
+{
+    uint32_t d = m->d_model;
+    uint32_t q_dim = m->n_heads * m->head_dim;
+    uint32_t kv_dim = m->n_kv_heads * m->head_dim;
+    size_t cache = (size_t)m->n_layers * max_seq * kv_dim;
+
+    memset(s, 0, sizeof *s);
+    s->m = m;
+    s->max_seq = max_seq;
+
+    s->x       = calloc(d, sizeof *s->x);
+    s->xb      = calloc(d, sizeof *s->xb);
+    s->xb2     = calloc(q_dim, sizeof *s->xb2);
+    s->hb      = calloc(m->ffn_hidden, sizeof *s->hb);
+    s->hb2     = calloc(m->ffn_hidden, sizeof *s->hb2);
+    s->q       = calloc(q_dim, sizeof *s->q);
+    s->att     = calloc((size_t)m->n_heads * max_seq, sizeof *s->att);
+    s->logits  = calloc(m->vocab, sizeof *s->logits);
+    s->k_cache = calloc(cache, sizeof *s->k_cache);
+    s->v_cache = calloc(cache, sizeof *s->v_cache);
+    s->inv_freq = calloc(m->head_dim / 2, sizeof *s->inv_freq);
+
+    if (!s->x || !s->xb || !s->xb2 || !s->hb || !s->hb2 || !s->q || !s->att
+        || !s->logits || !s->k_cache || !s->v_cache || !s->inv_freq) {
+        fprintf(stderr, "state: out of memory\n");
+        state_free(s);
+        return -1;
+    }
+
+    /* Rotary frequencies, computed once.
+     *
+     * The base frequencies come from the metadata, but Llama 3.2 also scales
+     * them to reach long context, and the scaling arrives as a precomputed
+     * per-dimension divisor in rope_freqs.weight rather than as parameters.
+     * Dividing here reproduces HuggingFace's scaled frequencies. */
+    for (uint32_t i = 0; i < m->head_dim / 2; i++) {
+        float f = 1.0f / powf(m->rope_base,
+                              (float)(2 * i) / (float)m->head_dim);
+
+        if (m->rope_freqs)
+            f /= ref_get(m->rope_freqs, i);
+        s->inv_freq[i] = f;
+    }
+    return 0;
+}
+
+void state_free(state *s)
+{
+    free(s->x); free(s->xb); free(s->xb2);
+    free(s->hb); free(s->hb2); free(s->q);
+    free(s->att); free(s->logits);
+    free(s->k_cache); free(s->v_cache); free(s->inv_freq);
+    memset(s, 0, sizeof *s);
+}
+
+const float *forward(state *s, uint32_t token, uint32_t pos)
+{
+    const model *m = s->m;
+    const uint32_t d = m->d_model;
+    const uint32_t hd = m->head_dim;
+    const uint32_t q_dim = m->n_heads * hd;
+    const uint32_t kv_dim = m->n_kv_heads * hd;
+    const float scale = 1.0f / sqrtf((float)hd);
+
+    ref_row(s->x, m->token_embd, token, d);
+
+    for (uint32_t l = 0; l < m->n_layers; l++) {
+        const layer *ly = &m->layers[l];
+        float *k_layer = s->k_cache + (size_t)l * s->max_seq * kv_dim;
+        float *v_layer = s->v_cache + (size_t)l * s->max_seq * kv_dim;
+        float *k = k_layer + (size_t)pos * kv_dim;
+        float *v = v_layer + (size_t)pos * kv_dim;
+
+        /* Pre-norm: the block reads a normalized copy and the residual stream
+         * itself is never normalized in place. */
+        ref_rmsnorm(s->xb, s->x, ly->attn_norm, d, m->rms_eps);
+
+        ref_matvec(s->q, ly->attn_q, s->xb, d, q_dim);
+        ref_matvec(k, ly->attn_k, s->xb, d, kv_dim);
+        ref_matvec(v, ly->attn_v, s->xb, d, kv_dim);
+
+        /* Position is applied to queries and keys only. Values carry no
+         * position, which is why they can be cached untouched. */
+        ref_rope(s->q, m->n_heads, hd, pos, s->inv_freq);
+        ref_rope(k, m->n_kv_heads, hd, pos, s->inv_freq);
+
+        for (uint32_t h = 0; h < m->n_heads; h++) {
+            const float *qh = s->q + (size_t)h * hd;
+            float *att = s->att + (size_t)h * s->max_seq;
+            float *out = s->xb2 + (size_t)h * hd;
+
+            /* Grouped-query attention: consecutive query heads share one
+             * key/value head, so head h reads group h / gqa_ratio. */
+            const uint32_t kvh = h / m->gqa_ratio;
+
+            for (uint32_t t = 0; t <= pos; t++) {
+                const float *kt = k_layer + (size_t)t * kv_dim + (size_t)kvh * hd;
+                float dot = 0.0f;
+
+                for (uint32_t i = 0; i < hd; i++)
+                    dot += qh[i] * kt[i];
+                att[t] = dot * scale;
+            }
+
+            /* Causal masking is implicit: positions after pos have not been
+             * written to the cache and are never scored. */
+            ref_softmax(att, pos + 1);
+
+            memset(out, 0, hd * sizeof *out);
+            for (uint32_t t = 0; t <= pos; t++) {
+                const float *vt = v_layer + (size_t)t * kv_dim + (size_t)kvh * hd;
+                float a = att[t];
+
+                for (uint32_t i = 0; i < hd; i++)
+                    out[i] += a * vt[i];
+            }
+        }
+
+        ref_matvec(s->xb, ly->attn_out, s->xb2, q_dim, d);
+        for (uint32_t i = 0; i < d; i++)
+            s->x[i] += s->xb[i];
+
+        ref_rmsnorm(s->xb, s->x, ly->ffn_norm, d, m->rms_eps);
+        ref_matvec(s->hb,  ly->ffn_gate, s->xb, d, m->ffn_hidden);
+        ref_matvec(s->hb2, ly->ffn_up,   s->xb, d, m->ffn_hidden);
+        ref_silu_mul(s->hb, s->hb, s->hb2, m->ffn_hidden);
+        ref_matvec(s->xb, ly->ffn_down, s->hb, m->ffn_hidden, d);
+        for (uint32_t i = 0; i < d; i++)
+            s->x[i] += s->xb[i];
+    }
+
+    ref_rmsnorm(s->x, s->x, m->output_norm, d, m->rms_eps);
+    ref_matvec(s->logits, m->output, s->x, d, m->vocab);
+    return s->logits;
+}
