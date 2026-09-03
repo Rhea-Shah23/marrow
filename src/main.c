@@ -1,4 +1,5 @@
 #include "gguf.h"
+#include "model.h"
 #include "tokenizer.h"
 #include "vocab.h"
 
@@ -320,11 +321,53 @@ done:
     return rc;
 }
 
+static int cmd_model(const char *path)
+{
+    gguf_file f;
+    model m;
+    uint64_t weights = 0;
+
+    if (gguf_open(&f, path) != 0)
+        return 1;
+    if (model_load(&m, &f) != 0) {
+        gguf_close(&f);
+        return 1;
+    }
+
+    for (uint64_t i = 0; i < f.n_tensors; i++)
+        weights += f.tensors[i].n_elems;
+
+    printf("layers        %u\n", m.n_layers);
+    printf("d_model       %u\n", m.d_model);
+    printf("heads         %u query, %u kv (%u per group)\n",
+           m.n_heads, m.n_kv_heads, m.gqa_ratio);
+    printf("head_dim      %u\n", m.head_dim);
+    printf("ffn_hidden    %u\n", m.ffn_hidden);
+    printf("vocab         %u\n", m.vocab);
+    printf("context       %u\n", m.context);
+    printf("rope base     %g\n", (double)m.rope_base);
+    printf("rms eps       %g\n", (double)m.rms_eps);
+    printf("rope scaling  %s\n", m.rope_freqs ? "yes (rope_freqs.weight)" : "none");
+    printf("output proj   %s\n",
+           m.output == m.token_embd ? "tied to token_embd" : "separate");
+    printf("parameters    %.2f B\n", (double)weights / 1e9);
+
+    /* Per-token decode traffic: every weight is read once. This is the
+     * numerator of the bandwidth utilisation figure the project reports, so
+     * it is worth printing next to the shapes it comes from. */
+    printf("weight bytes  %.2f GB per token\n", (double)f.data_size / 1e9);
+
+    model_free(&m);
+    gguf_close(&f);
+    return 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
             "usage: marrow dump     <model.gguf>\n"
             "       marrow vocab    <model.gguf>\n"
+            "       marrow model    <model.gguf>\n"
             "       marrow tokenize <model.gguf> <text>\n"
             "       marrow tokenize <model.gguf> --file <records>\n");
 }
@@ -335,6 +378,8 @@ int main(int argc, char **argv)
         return cmd_dump(argv[2]);
     if (argc == 3 && strcmp(argv[1], "vocab") == 0)
         return cmd_vocab(argv[2]);
+    if (argc == 3 && strcmp(argv[1], "model") == 0)
+        return cmd_model(argv[2]);
     if (argc == 4 && strcmp(argv[1], "tokenize") == 0)
         return cmd_tokenize(argv[2], argv[3], 0);
     if (argc == 5 && strcmp(argv[1], "tokenize") == 0
