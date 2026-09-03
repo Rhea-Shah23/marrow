@@ -40,6 +40,10 @@ typedef struct {
     uint32_t byte_to_cp[256];
     int16_t  cp_to_byte[512];   /* -1 where no byte maps to that codepoint */
 
+    /* Every raw byte, as a token id. BPE starts from these, so a gap here
+     * would make some input untokenizable; resolved once at load. */
+    int32_t  byte_token[256];
+
     uint32_t bos_id;
     uint32_t eos_id;
 } vocab;

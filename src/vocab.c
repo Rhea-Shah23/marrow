@@ -1,4 +1,5 @@
 #include "vocab.h"
+#include "unicode.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -265,6 +266,21 @@ int vocab_load(vocab *v, const gguf_file *f)
             continue;               /* nothing to merge into */
 
         pair_insert(v, (uint32_t)a, (uint32_t)b, r, (uint32_t)joined);
+    }
+
+    /* Resolve the 256 single-byte tokens now. Byte-level BPE guarantees they
+     * exist, but a vocabulary that is missing one would fail much later and
+     * much less clearly, on whichever input happened to contain that byte. */
+    for (int b = 0; b < 256; b++) {
+        char buf[4];
+        size_t len = utf8_encode(v->byte_to_cp[b], buf);
+
+        v->byte_token[b] = vocab_lookup(v, buf, len);
+        if (v->byte_token[b] < 0) {
+            fprintf(stderr, "vocab: no token for byte 0x%02x (U+%04X)\n",
+                    b, v->byte_to_cp[b]);
+            goto fail;
+        }
     }
 
     kv = gguf_find(f, "tokenizer.ggml.bos_token_id");

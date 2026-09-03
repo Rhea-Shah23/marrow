@@ -1,7 +1,9 @@
 #include "gguf.h"
+#include "tokenizer.h"
 #include "vocab.h"
 
 #include <inttypes.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -197,10 +199,134 @@ static int cmd_vocab(const char *path)
     return 0;
 }
 
+/* Splits a file of NUL-separated records, printing the ids for each on its
+ * own line. Consumed by tools/compare_tokenizer.py. */
+static int tokenize_file(const vocab *v, const char *path)
+{
+    static char buf[1 << 22];
+    FILE *fp = fopen(path, "rb");
+    size_t n, pos = 0;
+
+    if (!fp) {
+        fprintf(stderr, "cannot open %s\n", path);
+        return 1;
+    }
+    n = fread(buf, 1, sizeof buf, fp);
+    fclose(fp);
+
+    while (pos < n) {
+        size_t end = pos;
+        tokens t = {0};
+
+        while (end < n && buf[end] != '\0')
+            end++;
+
+        if (tokenize(v, buf + pos, end - pos, 0, &t) != 0)
+            return 1;
+        for (size_t i = 0; i < t.n; i++)
+            printf("%u%s", t.ids[i], i + 1 < t.n ? " " : "");
+        printf("\n");
+
+        tokens_free(&t);
+        pos = end + 1;
+    }
+    return 0;
+}
+
+/* Encodes then decodes every record and reports any that do not come back
+ * byte for byte. Byte-level BPE is lossless by construction, so a failure here
+ * means the byte alphabet or the decode path is wrong, not the merges. */
+static int roundtrip_file(const vocab *v, const char *path)
+{
+    static char buf[1 << 22];
+    static char back[1 << 16];
+    FILE *fp = fopen(path, "rb");
+    size_t n, pos = 0, records = 0, bad = 0;
+
+    if (!fp) {
+        fprintf(stderr, "cannot open %s\n", path);
+        return 1;
+    }
+    n = fread(buf, 1, sizeof buf, fp);
+    fclose(fp);
+
+    while (pos < n) {
+        size_t end = pos, out = 0;
+        tokens t = {0};
+
+        while (end < n && buf[end] != '\0')
+            end++;
+
+        if (tokenize(v, buf + pos, end - pos, 0, &t) != 0)
+            return 1;
+        for (size_t i = 0; i < t.n; i++)
+            out += detokenize(v, t.ids[i], back + out, sizeof back - out);
+
+        if (out != end - pos || memcmp(back, buf + pos, out) != 0) {
+            if (bad < 5)
+                printf("record %zu: %zu bytes in, %zu out\n", records, end - pos, out);
+            bad++;
+        }
+        records++;
+        tokens_free(&t);
+        pos = end + 1;
+    }
+
+    printf("%zu records, %zu round-trip failures\n", records, bad);
+    return bad ? 1 : 0;
+}
+
+static int cmd_tokenize(const char *path, const char *arg, int from_file)
+{
+    gguf_file f;
+    vocab v;
+    tokens t = {0};
+    int rc;
+
+    if (gguf_open(&f, path) != 0)
+        return 1;
+    if (vocab_load(&v, &f) != 0) {
+        gguf_close(&f);
+        return 1;
+    }
+
+    if (from_file == 1) {
+        rc = tokenize_file(&v, arg);
+        goto done;
+    }
+    if (from_file == 2) {
+        rc = roundtrip_file(&v, arg);
+        goto done;
+    }
+
+    rc = tokenize(&v, arg, strlen(arg), 1, &t);
+    if (rc != 0) {
+        fprintf(stderr, "tokenize: out of memory\n");
+        goto done;
+    }
+
+    printf("%zu tokens\n", t.n);
+    for (size_t i = 0; i < t.n; i++) {
+        char text[64];
+        size_t len = detokenize(&v, t.ids[i], text, sizeof text);
+
+        printf("  %-8u '%.*s'\n", t.ids[i], (int)len, text);
+    }
+
+done:
+    tokens_free(&t);
+    vocab_free(&v);
+    gguf_close(&f);
+    return rc;
+}
+
 static void usage(void)
 {
-    fprintf(stderr, "usage: marrow dump  <model.gguf>\n"
-                    "       marrow vocab <model.gguf>\n");
+    fprintf(stderr,
+            "usage: marrow dump     <model.gguf>\n"
+            "       marrow vocab    <model.gguf>\n"
+            "       marrow tokenize <model.gguf> <text>\n"
+            "       marrow tokenize <model.gguf> --file <records>\n");
 }
 
 int main(int argc, char **argv)
@@ -209,6 +335,14 @@ int main(int argc, char **argv)
         return cmd_dump(argv[2]);
     if (argc == 3 && strcmp(argv[1], "vocab") == 0)
         return cmd_vocab(argv[2]);
+    if (argc == 4 && strcmp(argv[1], "tokenize") == 0)
+        return cmd_tokenize(argv[2], argv[3], 0);
+    if (argc == 5 && strcmp(argv[1], "tokenize") == 0
+        && strcmp(argv[3], "--file") == 0)
+        return cmd_tokenize(argv[2], argv[4], 1);
+    if (argc == 5 && strcmp(argv[1], "tokenize") == 0
+        && strcmp(argv[3], "--roundtrip") == 0)
+        return cmd_tokenize(argv[2], argv[4], 2);
 
     usage();
     return 2;
