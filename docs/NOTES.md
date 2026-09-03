@@ -246,6 +246,23 @@ anyway is that ignoring the tensor gives correct output at short context and sil
 long context. At position 1 the angle error is 0.0006 radians and no test would catch it; by
 position 512 it is 4.9% of a full rotation.
 
+**Which pairs RoPE rotates, and why the weights are permuted.** There are two conventions for
+choosing the pairs, and they are not interchangeable.
+
+HuggingFace rotates *halves*: element `i` pairs with element `i + head_dim/2`, which is what its
+`rotate_half` does. llama.cpp rotates *adjacent* elements: `2i` with `2i+1`.
+
+The GGUF converter reconciles them by permuting the `attn_q` and `attn_k` weights as it writes
+them. Within each head, `gguf_row[2k] = torch_row[k]` and `gguf_row[2k+1] = torch_row[k +
+head_dim/2]`. Verified on this model: with torch's weights round-tripped through fp16 first, the
+match is exact, zero differing elements. `attn_v` and `attn_output` are untouched, since neither is
+rotated.
+
+**So marrow rotates adjacent pairs.** Applying HuggingFace's convention to GGUF weights produces
+fluent text and wrong logits, with nothing in the output to suggest where the problem is. The
+kernel test covers this directly: it rotates gguf-ordered input with the interleaved kernel and
+compares against `rotate_half` applied to the same values in HuggingFace order.
+
 **Grouped-query attention.** There are `n_heads` query heads but only `n_kv_heads` key/value heads,
 and each KV head is shared by `n_heads / n_kv_heads` query heads. For the 1B that's 32 query heads
 over 8 KV heads, so groups of 4.
