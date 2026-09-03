@@ -1,6 +1,7 @@
 #include "forward.h"
 #include "gguf.h"
 #include "model.h"
+#include "sample.h"
 #include "tokenizer.h"
 #include "vocab.h"
 
@@ -461,6 +462,67 @@ close_file:
     return rc;
 }
 
+static int cmd_run(const char *path, const char *prompt, uint32_t n_new)
+{
+    gguf_file f;
+    model m;
+    vocab v;
+    state st;
+    tokens t = {0};
+    uint32_t pos = 0, next = 0;
+    int rc = 1;
+
+    if (gguf_open(&f, path) != 0)
+        return 1;
+    if (model_load(&m, &f) != 0)
+        goto close_file;
+    if (vocab_load(&v, &f) != 0)
+        goto free_model;
+    if (tokenize(&v, prompt, strlen(prompt), 1, &t) != 0 || t.n == 0) {
+        fprintf(stderr, "run: cannot tokenize prompt\n");
+        goto free_vocab;
+    }
+    if (state_init(&st, &m, (uint32_t)t.n + n_new) != 0)
+        goto free_tokens;
+
+    fputs(prompt, stdout);
+    fflush(stdout);
+
+    /* Prefill. Every prompt token still goes through one at a time, since
+     * nothing here batches yet -- that is what phase 8 is for. */
+    for (; pos < t.n; pos++)
+        next = sample_greedy(forward(&st, t.ids[pos], pos), m.vocab);
+
+    for (uint32_t i = 0; i < n_new && pos < st.max_seq; i++, pos++) {
+        char buf[64];
+        size_t len;
+
+        /* Any control token means the model is finished. Emitting one would
+         * put a literal <|eot_id|> in the output. */
+        if (v.types[next] == TOKEN_CONTROL)
+            break;
+
+        len = detokenize(&v, next, buf, sizeof buf);
+        fwrite(buf, 1, len, stdout);
+        fflush(stdout);
+
+        next = sample_greedy(forward(&st, next, pos), m.vocab);
+    }
+    printf("\n");
+    rc = 0;
+
+    state_free(&st);
+free_tokens:
+    tokens_free(&t);
+free_vocab:
+    vocab_free(&v);
+free_model:
+    model_free(&m);
+close_file:
+    gguf_close(&f);
+    return rc;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -469,7 +531,8 @@ static void usage(void)
             "       marrow model    <model.gguf>\n"
             "       marrow tokenize <model.gguf> <text>\n"
             "       marrow tokenize <model.gguf> --file <records>\n"
-            "       marrow logits   <model.gguf> <text> [out.f32]\n");
+            "       marrow logits   <model.gguf> <text> [out.f32]\n"
+            "       marrow run      <model.gguf> <prompt> [n_tokens]\n");
 }
 
 int main(int argc, char **argv)
@@ -482,6 +545,17 @@ int main(int argc, char **argv)
         return cmd_model(argv[2]);
     if ((argc == 4 || argc == 5) && strcmp(argv[1], "logits") == 0)
         return cmd_logits(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if (argc == 4 && strcmp(argv[1], "run") == 0)
+        return cmd_run(argv[2], argv[3], 32);
+    if (argc == 5 && strcmp(argv[1], "run") == 0) {
+        long n = strtol(argv[4], NULL, 10);
+
+        if (n <= 0 || n > 4096) {
+            fprintf(stderr, "run: token count must be 1..4096\n");
+            return 2;
+        }
+        return cmd_run(argv[2], argv[3], (uint32_t)n);
+    }
     if (argc == 4 && strcmp(argv[1], "tokenize") == 0)
         return cmd_tokenize(argv[2], argv[3], 0);
     if (argc == 5 && strcmp(argv[1], "tokenize") == 0
