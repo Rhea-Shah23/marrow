@@ -69,8 +69,8 @@ are in [docs/SPEC.md](docs/SPEC.md).
 
 | # | Phase | Exit criterion | Status |
 |---|---|---|---|
-| 1 | Loader, tokenizer, fp32 forward pass | Coherent text; logits match PyTorch | **current** |
-| 2 | Measurement harness and roofline | Bandwidth measured; ceiling predicted in writing | |
+| 1 | Loader, tokenizer, fp32 forward pass | Coherent text; logits match PyTorch | done |
+| 2 | Measurement harness and roofline | Bandwidth measured; ceiling predicted in writing | **current** |
 | 3 | Quantization, hand-written NEON kernel | Perplexity table; a number for the JIT to beat | |
 | 4 | Threading and memory | 70% of measured bandwidth | |
 | 5 | ARM64 assembler | Generated code runs; encoder verified instruction by instruction | |
@@ -84,30 +84,44 @@ are in [docs/SPEC.md](docs/SPEC.md).
 
 *Updated at each phase boundary.*
 
-**Phase 1 — loader, tokenizer, fp32 forward pass.** In progress.
+**Phase 1 — loader, tokenizer, fp32 forward pass.** Done.
 
-Groundwork is done. The target machine is characterized (M4, 4 performance cores, 6 efficiency,
-16 GB unified memory, 128-byte cache lines, 16 KB pages, with `SDOT`, `SMMLA` and `SME` all
-present). The reference environment is up, weights are fetched, and the GGUF header validates —
-version 3, 147 tensors, 30 metadata pairs.
+marrow loads a GGUF file, tokenizes, runs the Llama forward pass in fp32 and generates text.
 
-Two findings already worth recording, both of which would have cost debugging time later:
+```
+$ marrow run models/Llama-3.2-1B-Instruct-F16.gguf "The capital of France is" 12
+The capital of France is Paris. The Eiffel Tower is located in Paris.
+```
 
-- The GGUF file carries 147 tensors to the safetensors release's 146, and the extra one explains
-  something else. Llama 3.2 scales its RoPE frequencies to reach context past 8192, but no GGUF
-  publisher writes the scaling parameters as metadata. They precompute a per-dimension divisor and
-  ship it as a tensor, `rope_freqs.weight`. Dividing the base frequencies by it reproduces
-  HuggingFace's scaled values to within float32 precision, so reading 32 floats is enough to match
-  both references at once.
-- `output.weight` is genuinely absent. Embeddings are tied, and the output projection reuses
-  `token_embd.weight`.
+Everything is checked against a reference rather than inspected:
 
-Next: GGUF metadata and tensor-table parsing, verified by dumping the file and diffing against the
-reference config.
+| What | Against | Result |
+|---|---|---|
+| Vocabulary | `tokenizer.json` | digest matches over all 128,256 tokens |
+| Tokenizer | HuggingFace | 2,019,206 tokens, 0 mismatches |
+| Detokenizer | itself | 100,034 records round-trip byte for byte |
+| Pre-tokenizer | HuggingFace | 100,016 random samples, 0 mismatches |
+| Unicode classes | Python `unicodedata` | digest matches over all 1,114,112 codepoints |
+| Kernels | PyTorch | 5 of 5 within 1e-5 |
+| **Logits** | **PyTorch** | **cosine 1.00000000, worst abs diff 8.7e-5** |
 
-The bandwidth ceiling this project is measured against gets established in Phase 2. Until then,
-the estimate from Apple's advertised 120 GB/s puts a 4-bit 3B model somewhere near 30-45 tok/s;
-that number is a placeholder and will be replaced by a measurement.
+Two findings from this phase are worth recording, both of which produce fluent text and wrong
+numbers when missed:
+
+- Llama 3.2 scales its RoPE frequencies, but no GGUF publisher writes the scaling parameters as
+  metadata. They precompute a per-dimension divisor and ship it as a tensor, `rope_freqs.weight`.
+  Dividing by it reproduces HuggingFace's scaled frequencies to within float32 precision.
+- The GGUF converter permutes `attn_q` and `attn_k` so that rotating *adjacent* pairs is
+  equivalent to HuggingFace rotating *halves*. Within each head, `gguf_row[2k] = torch_row[k]` and
+  `gguf_row[2k+1] = torch_row[k + head_dim/2]`, exact to zero differing elements. Using
+  HuggingFace's convention on these weights gives plausible output and wrong logits.
+
+The forward pass runs at about 0.6 s/token, which is expected and not yet interesting: it converts
+an fp16 weight to float for every multiply-accumulate. Making it fast is the rest of the project,
+and this implementation stays as the oracle those faster paths are checked against.
+
+Next: the measurement harness. Phase 2 establishes the bandwidth ceiling every later number is
+reported against, and writes down a predicted tok/s before any optimisation begins.
 
 ## Running
 
