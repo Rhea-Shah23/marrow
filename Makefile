@@ -10,9 +10,12 @@ BIN     := build/marrow
 TEST_SRC := $(wildcard tests/*.c)
 TEST_BIN := $(TEST_SRC:tests/%.c=build/%)
 
-DEP := $(LIB_OBJ:.o=.d) build/main.d $(TEST_BIN:%=%.d)
+BENCH_SRC := $(wildcard bench/*.c)
+BENCH_BIN := $(BENCH_SRC:bench/%.c=build/%)
 
-.PHONY: all test clean
+DEP := $(LIB_OBJ:.o=.d) build/main.d $(TEST_BIN:%=%.d) $(BENCH_BIN:%=%.d)
+
+.PHONY: all test bench clean
 all: $(BIN)
 
 $(BIN): $(LIB_OBJ) build/main.o
@@ -23,6 +26,11 @@ build/%.o: src/%.c | build
 
 build/%: tests/%.c $(LIB_OBJ) | build
 	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS)
+
+build/%: bench/%.c $(LIB_OBJ) | build
+	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS)
+
+bench: $(BENCH_BIN)
 
 test: $(TEST_BIN)
 	@fail=0; for t in $(TEST_BIN); do \
