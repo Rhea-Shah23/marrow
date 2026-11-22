@@ -46,7 +46,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: decode <model.gguf> [--prompt TEXT] [--tokens N]\n"
-            "              [--peak GB/S] [--csv]\n");
+            "              [--prefill N] [--peak GB/S] [--csv]\n");
 }
 
 int main(int argc, char **argv)
@@ -54,6 +54,7 @@ int main(int argc, char **argv)
     const char *path = NULL, *prompt = "The capital of France is";
     uint32_t n_new = 32;
     double peak = 0;
+    uint32_t want_prefill = 0;
     int csv = 0;
 
     gguf_file f;
@@ -73,6 +74,8 @@ int main(int argc, char **argv)
             prompt = argv[++i];
         else if (strcmp(argv[i], "--tokens") == 0 && i + 1 < argc)
             n_new = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--prefill") == 0 && i + 1 < argc)
+            want_prefill = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--peak") == 0 && i + 1 < argc)
             peak = strtod(argv[++i], NULL);
         else if (strcmp(argv[i], "--csv") == 0)
@@ -97,6 +100,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "decode: cannot tokenize prompt\n");
         goto free_vocab;
     }
+    /* --prefill N: stretch the prompt to N tokens by repeating it, so prefill
+     * throughput can be measured on a batch big enough to mean something. */
+    if (want_prefill > t.n) {
+        size_t base = t.n;
+        uint32_t *ids = realloc(t.ids, want_prefill * sizeof *ids);
+
+        if (!ids)
+            goto free_tokens;
+        t.ids = ids;
+        for (size_t i = base; i < want_prefill; i++)
+            t.ids[i] = t.ids[1 + (i - 1) % (base - 1 ? base - 1 : 1)];
+        t.n = want_prefill;
+    }
     if (state_init(&st, &m, (uint32_t)t.n + n_new) != 0)
         goto free_tokens;
 
@@ -108,10 +124,11 @@ int main(int argc, char **argv)
      * mapped, so the first pass would otherwise be charged for faulting in
      * 2.5 GB, and Apple Silicon ramps core frequency under sustained load. */
     forward(&st, t.ids[0], 0);
+    forward_prefill(&st, t.ids, (uint32_t)t.n, 0, (uint32_t)t.n, NULL, NULL);
 
     t_start = now_sec();
-    for (uint32_t i = 0; i < t.n; i++)
-        next = sample_greedy(forward(&st, t.ids[i], i), m.vocab);
+    next = sample_greedy(forward_prefill(&st, t.ids, (uint32_t)t.n, 0,
+                                         (uint32_t)t.n, NULL, NULL), m.vocab);
     t_prefill = now_sec();
 
     for (uint32_t i = 0; i < n_new; i++) {

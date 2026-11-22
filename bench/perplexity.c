@@ -15,10 +15,9 @@
  *   - Perplexity is exp of the mean negative log likelihood over all scored
  *     tokens.
  *
- * Runtime is the constraint here, not correctness. With the reference kernels
- * at roughly 0.6 s per token, one 512-token chunk takes five minutes and the
- * full test split would take some fifty hours. So --chunks exists, and a full
- * run waits for the fast kernels.
+ * Each chunk goes through the model as one prefill batch, so the cost is
+ * governed by prefill throughput rather than decode speed. --chunks limits the
+ * run for quick checks; leave it off for the full test split.
  */
 
 #include "forward.h"
@@ -51,6 +50,25 @@ static double log_sum_exp(const float *x, uint32_t n)
     for (uint32_t i = 0; i < n; i++)
         sum += exp((double)x[i] - (double)max);
     return (double)max + log(sum);
+}
+
+typedef struct {
+    const uint32_t *ids;
+    uint32_t ctx, vocab;
+    double nll;
+    uint64_t scored;
+} score_ctx;
+
+/* logits[i] predicts token i+1, so the last position in a chunk has nothing in
+ * this chunk to be scored against. */
+static void score_one(void *p, uint32_t i, const float *logits)
+{
+    score_ctx *sc = p;
+
+    if (i + 1 < sc->ctx) {
+        sc->nll += log_sum_exp(logits, sc->vocab) - (double)logits[sc->ids[i + 1]];
+        sc->scored++;
+    }
 }
 
 static char *read_file(const char *path, size_t *len)
@@ -161,6 +179,8 @@ int main(int argc, char **argv)
 
     if (state_init(&st, &m, ctx) != 0)
         goto free_tokens;
+    if (state_reserve_batch(&st, ctx) != 0)
+        goto free_state;
 
     if (!csv) {
         printf("tokens         %zu\n", t.n);
@@ -175,18 +195,16 @@ int main(int argc, char **argv)
         const uint32_t *ids = t.ids + (size_t)c * ctx;
         uint32_t first = ctx / 2;
 
-        for (uint32_t i = 0; i < ctx; i++) {
-            const float *logits = forward(&st, ids[i], i);
+        score_ctx sc = { ids, ctx, m.vocab, 0.0, 0 };
 
-            /* logits[i] predicts token i+1, so the last position in a chunk
-             * has nothing in this chunk to be scored against. */
-            if (i >= first && i + 1 < ctx) {
-                double lse = log_sum_exp(logits, m.vocab);
-
-                nll += lse - (double)logits[ids[i + 1]];
-                scored++;
-            }
+        /* The whole chunk goes through as one batch. Logits come back only
+         * for the scored half, one position at a time. */
+        if (!forward_prefill(&st, ids, ctx, 0, first, score_one, &sc)) {
+            fprintf(stderr, "perplexity: prefill failed\n");
+            goto free_state;
         }
+        nll += sc.nll;
+        scored += sc.scored;
 
         /* The cache holds absolute positions, and each chunk restarts at
          * position zero, so nothing carries over. Rewinding is implicit:
@@ -217,6 +235,7 @@ int main(int argc, char **argv)
     }
     rc = 0;
 
+free_state:
     state_free(&st);
 free_tokens:
     tokens_free(&t);
