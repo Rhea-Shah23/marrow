@@ -3,7 +3,7 @@ CFLAGS  := -std=c11 -O3 -mcpu=native -Wall -Wextra -Wpedantic -Wshadow -MMD -MP 
 LDFLAGS :=
 
 # Everything except main.c is shared with the tests.
-LIB_SRC := $(filter-out src/main.c, $(wildcard src/*.c))
+LIB_SRC := $(filter-out src/main.c, $(wildcard src/*.c src/jit/*.c))
 LIB_OBJ := $(LIB_SRC:src/%.c=build/%.o)
 BIN     := build/marrow
 
@@ -20,15 +20,25 @@ all: $(BIN)
 
 $(BIN): $(LIB_OBJ) build/main.o
 	$(CC) $(LDFLAGS) -o $@ $^
+	@$(SIGN)
 
 build/%.o: src/%.c | build
+	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Anything that can run generated code needs the allow-jit entitlement. Ad-hoc
+# signing (-s -) is enough on a development machine; no certificate involved.
+SIGN = codesign -s - -f --entitlements jit.entitlements $@ 2>/dev/null
+
+$(BIN): jit.entitlements
 
 build/%: tests/%.c $(LIB_OBJ) | build
 	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS)
+	@$(SIGN)
 
 build/%: bench/%.c $(LIB_OBJ) | build
 	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS)
+	@$(SIGN)
 
 bench: $(BENCH_BIN)
 
