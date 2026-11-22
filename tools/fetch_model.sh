@@ -9,7 +9,7 @@
 # Everything here is idempotent: files that already exist are left alone, and a
 # partial download resumes rather than restarting. Interrupt it freely.
 #
-#   ./tools/fetch_model.sh          what week 1 needs
+#   ./tools/fetch_model.sh          weights, plus the perplexity corpus
 #   ./tools/fetch_model.sh --quant  adds the quantized files for week 3
 
 set -eu
@@ -54,7 +54,18 @@ if [ "${1:-}" = "--quant" ]; then
     get "$gguf_repo" Llama-3.2-1B-Instruct-Q4_0.gguf
 fi
 
-# TODO(week 2): wikitext-2 raw test split for the perplexity harness.
+# The perplexity corpus. This is the copy llama.cpp's own CI uses, so a
+# comparison against llama-perplexity can be made on identical bytes rather
+# than on two downloads that are probably the same.
+if [ ! -f "$dest/wikitext-2-raw/wiki.test.raw" ]; then
+    echo "fetch   wikitext-2-raw-v1.zip"
+    curl -fL --progress-bar -o "$dest/wikitext.zip" \
+         "https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip"
+    unzip -q -o "$dest/wikitext.zip" -d "$dest"
+    rm -f "$dest/wikitext.zip"
+else
+    echo "have    wikitext-2-raw/wiki.test.raw"
+fi
 
 echo
 du -sh "$dest"
