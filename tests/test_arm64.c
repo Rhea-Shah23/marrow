@@ -85,6 +85,8 @@ int main(void)
     T("nop",                            a64_nop()),
     T("stp d8, d9, [sp, #-64]!",        a64_stp_d_pre_sp(8, 9, -64)),
     T("stp d14, d15, [sp, #-16]!",      a64_stp_d_pre_sp(14, 15, -16)),
+    T("stp d10, d11, [sp, #16]",        a64_stp_d_sp(10, 11, 16)),
+    T("ldp d14, d15, [sp, #48]",        a64_ldp_d_sp(14, 15, 48)),
     T("ldp d8, d9, [sp], #64",          a64_ldp_d_post_sp(8, 9, 64)),
     T("ldp d14, d15, [sp], #16",        a64_ldp_d_post_sp(14, 15, 16)),
     T("scvtf v0.4s, v1.4s",             a64_scvtf_4s(0, 1)),

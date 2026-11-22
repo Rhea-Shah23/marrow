@@ -90,6 +90,15 @@ static inline insn a64_ldp_d_post_sp(int vt1, int vt2, int byte_off)
 { return 0x6CC00000u | ((unsigned)(byte_off / 8) & 0x7F) << 15
        | (unsigned)vt2 << 10 | 31u << 5 | (unsigned)vt1; }
 
+/* Signed-offset forms, no writeback: STP dt1, dt2, [sp, #off]. */
+static inline insn a64_stp_d_sp(int vt1, int vt2, int byte_off)
+{ return 0x6D000000u | ((unsigned)(byte_off / 8) & 0x7F) << 15
+       | (unsigned)vt2 << 10 | 31u << 5 | (unsigned)vt1; }
+
+static inline insn a64_ldp_d_sp(int vt1, int vt2, int byte_off)
+{ return 0x6D400000u | ((unsigned)(byte_off / 8) & 0x7F) << 15
+       | (unsigned)vt2 << 10 | 31u << 5 | (unsigned)vt1; }
+
 static inline insn a64_ret(void) { return 0xD65F03C0u; }
 
 /* ---- control flow --------------------------------------------------------
