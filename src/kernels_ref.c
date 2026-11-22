@@ -1,5 +1,7 @@
 #include "kernels.h"
 
+#include "quant.h"
+
 #include <math.h>
 
 float ref_get(const gguf_tensor *t, uint64_t i)
@@ -13,6 +15,11 @@ float ref_get(const gguf_tensor *t, uint64_t i)
         const _Float16 *p = (const _Float16 *)t->data;
         return (float)p[i];
     }
+    case GGML_Q4_0:
+    case GGML_Q4_1:
+    case GGML_Q8_0:
+    case GGML_Q6_K:
+        return quant_file_get(t, i);
     default:
         return 0.0f;        /* model_load rejects anything else */
     }

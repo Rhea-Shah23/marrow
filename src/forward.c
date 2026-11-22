@@ -1,5 +1,6 @@
 #include "forward.h"
 #include "kernels.h"
+#include "kernels_neon.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -15,6 +16,16 @@ int state_init(state *s, const model *m, uint32_t max_seq)
 
     memset(s, 0, sizeof *s);
     s->m = m;
+    {
+        uint32_t widest = d > q_dim ? d : q_dim;
+
+        if (m->ffn_hidden > widest)
+            widest = m->ffn_hidden;
+        if (qact_init(&s->xq, widest) != 0) {
+            fprintf(stderr, "state: out of memory\n");
+            return -1;
+        }
+    }
     s->max_seq = max_seq;
 
     s->x       = calloc(d, sizeof *s->x);
@@ -59,7 +70,26 @@ void state_free(state *s)
     free(s->hb); free(s->hb2); free(s->q);
     free(s->att); free(s->logits);
     free(s->k_cache); free(s->v_cache); free(s->inv_freq);
+    qact_free(&s->xq);
     memset(s, 0, sizeof *s);
+}
+
+/* Quantizes the vector a group of projections is about to read, once. */
+static void prepare(state *s, const float *x, uint32_t n)
+{
+    if (s->m->quantized)
+        qact_quantize(&s->xq, x, n);
+}
+
+static void mv(state *s, float *out, const matrix *w, const float *x,
+               uint32_t n_in, uint32_t n_out)
+{
+    if (!w->quant)
+        ref_matvec(out, w->t, x, n_in, n_out);
+    else if (s->ref_kernels)
+        qref_matvec(out, &w->q, &s->xq, 0, n_out);
+    else
+        neon_matvec(out, &w->q, &s->xq, 0, n_out);
 }
 
 const float *forward(state *s, uint32_t token, uint32_t pos)
@@ -84,9 +114,10 @@ const float *forward(state *s, uint32_t token, uint32_t pos)
          * itself is never normalized in place. */
         ref_rmsnorm(s->xb, s->x, ly->attn_norm, d, m->rms_eps);
 
-        ref_matvec(s->q, ly->attn_q, s->xb, d, q_dim);
-        ref_matvec(k, ly->attn_k, s->xb, d, kv_dim);
-        ref_matvec(v, ly->attn_v, s->xb, d, kv_dim);
+        prepare(s, s->xb, d);
+        mv(s, s->q, &ly->attn_q, s->xb, d, q_dim);
+        mv(s, k, &ly->attn_k, s->xb, d, kv_dim);
+        mv(s, v, &ly->attn_v, s->xb, d, kv_dim);
 
         /* Position is applied to queries and keys only. Values carry no
          * position, which is why they can be cached untouched. */
@@ -125,20 +156,26 @@ const float *forward(state *s, uint32_t token, uint32_t pos)
             }
         }
 
-        ref_matvec(s->xb, ly->attn_out, s->xb2, q_dim, d);
+        prepare(s, s->xb2, q_dim);
+        mv(s, s->xb, &ly->attn_out, s->xb2, q_dim, d);
         for (uint32_t i = 0; i < d; i++)
             s->x[i] += s->xb[i];
 
         ref_rmsnorm(s->xb, s->x, ly->ffn_norm, d, m->rms_eps);
-        ref_matvec(s->hb,  ly->ffn_gate, s->xb, d, m->ffn_hidden);
-        ref_matvec(s->hb2, ly->ffn_up,   s->xb, d, m->ffn_hidden);
+        prepare(s, s->xb, d);
+        mv(s, s->hb,  &ly->ffn_gate, s->xb, d, m->ffn_hidden);
+        mv(s, s->hb2, &ly->ffn_up,   s->xb, d, m->ffn_hidden);
         ref_silu_mul(s->hb, s->hb, s->hb2, m->ffn_hidden);
-        ref_matvec(s->xb, ly->ffn_down, s->hb, m->ffn_hidden, d);
+        prepare(s, s->hb, m->ffn_hidden);
+        mv(s, s->xb, &ly->ffn_down, s->hb, m->ffn_hidden, d);
         for (uint32_t i = 0; i < d; i++)
             s->x[i] += s->xb[i];
     }
 
     ref_rmsnorm(s->x, s->x, m->output_norm, d, m->rms_eps);
-    ref_matvec(s->logits, m->output, s->x, d, m->vocab);
+    prepare(s, s->x, d);
+    if (m->output_k)
+        qact_quantize_k(&s->xq, s->x, d);
+    mv(s, s->logits, &m->output_mat, s->x, d, m->vocab);
     return s->logits;
 }

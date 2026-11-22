@@ -2,6 +2,7 @@
 #define MARROW_FORWARD_H
 
 #include "model.h"
+#include "quant.h"
 
 /* Everything one generation needs that is not the weights.
  *
@@ -28,6 +29,14 @@ typedef struct {
     float *v_cache;
 
     float *inv_freq; /* head_dim / 2 */
+
+    /* The current matmul input in Q8_0, shared by every projection that reads
+     * the same vector. Sized for the widest input. */
+    qact xq;
+
+    /* Use the scalar oracle for quantized matrices instead of NEON. Only the
+     * tests turn this on. */
+    int ref_kernels;
 
     uint32_t max_seq;
 } state;

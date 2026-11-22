@@ -228,7 +228,9 @@ static int type_layout(uint32_t t, uint64_t *block, uint64_t *bytes)
     case GGML_F32:  *block = 1;  *bytes = 4;  return 0;
     case GGML_F16:  *block = 1;  *bytes = 2;  return 0;
     case GGML_Q4_0: *block = 32; *bytes = 18; return 0;   /* fp16 scale + 32 nibbles */
+    case GGML_Q4_1: *block = 32; *bytes = 20; return 0;   /* fp16 scale, fp16 min, 32 nibbles */
     case GGML_Q8_0: *block = 32; *bytes = 34; return 0;   /* fp16 scale + 32 int8 */
+    case GGML_Q6_K: *block = 256; *bytes = 210; return 0; /* 128 low + 64 high bits, 16 scales, fp16 */
     default:        return -1;
     }
 }
@@ -239,7 +241,9 @@ const char *ggml_type_name(uint32_t t)
     case GGML_F32:  return "f32";
     case GGML_F16:  return "f16";
     case GGML_Q4_0: return "q4_0";
+    case GGML_Q4_1: return "q4_1";
     case GGML_Q8_0: return "q8_0";
+    case GGML_Q6_K: return "q6_k";
     default:        return "?";
     }
 }

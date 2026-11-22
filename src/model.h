@@ -2,12 +2,21 @@
 #define MARROW_MODEL_H
 
 #include "gguf.h"
+#include "quant.h"
+
+/* A weight matrix. Float tensors are read in place from the mapping; Q4_0 and
+ * Q8_0 ones are repacked into q at load, and t is kept for the shape. */
+typedef struct {
+    const gguf_tensor *t;
+    qmat q;
+    int quant;
+} matrix;
 
 typedef struct {
     const gguf_tensor *attn_norm;
-    const gguf_tensor *attn_q, *attn_k, *attn_v, *attn_out;
+    matrix attn_q, attn_k, attn_v, attn_out;
     const gguf_tensor *ffn_norm;
-    const gguf_tensor *ffn_gate, *ffn_up, *ffn_down;
+    matrix ffn_gate, ffn_up, ffn_down;
 } layer;
 
 typedef struct {
@@ -31,6 +40,9 @@ typedef struct {
     const gguf_tensor *output_norm;
     const gguf_tensor *output;       /* token_embd when embeddings are tied */
     const gguf_tensor *rope_freqs;   /* NULL when rope needs no scaling */
+    matrix output_mat;               /* the projection to logits */
+    int output_k;                    /* output projection reads Q8_K activations */
+    int quantized;                   /* any matrix is Q4_0 or Q8_0 */
 
     layer *layers;
 } model;

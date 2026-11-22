@@ -49,14 +49,16 @@ typedef struct {
     } val;
 } gguf_kv;
 
-/* ggml tensor types, numbered as they appear on disk. Only the four we can
+/* ggml tensor types, numbered as they appear on disk. Only the ones we can
  * size are listed; anything else is rejected at load with its number, which is
  * more useful than a silently wrong byte count. */
 typedef enum {
     GGML_F32  = 0,
     GGML_F16  = 1,
     GGML_Q4_0 = 2,
+    GGML_Q4_1 = 3,
     GGML_Q8_0 = 8,
+    GGML_Q6_K = 14,
 } ggml_type;
 
 #define GGUF_MAX_DIMS 4

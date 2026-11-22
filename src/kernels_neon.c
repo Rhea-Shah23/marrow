@@ -1,0 +1,174 @@
+#include "kernels_neon.h"
+
+#include <arm_neon.h>
+
+#define ROWS 4
+
+/* Four weight rows against one activation vector, Q4_0.
+ *
+ * Per block and per row: one 16-byte load of packed nibbles, split into two
+ * halves, bias removed, two SDOTs against the matching halves of the
+ * activation block, then the int32 lane sums are converted and scaled into a
+ * float accumulator. Reducing across lanes is deferred to the end of the row
+ * so the inner loop has no horizontal operations. */
+static void q4_rows(float *out, const qmat *w, const qact *x, uint32_t r)
+{
+    const uint8x16_t mask = vdupq_n_u8(0x0F);
+    const int8x16_t bias = vdupq_n_s8(8);
+    const uint8_t *q[ROWS];
+    const _Float16 *s[ROWS];
+    float32x4_t acc[ROWS];
+
+    for (uint32_t i = 0; i < ROWS; i++) {
+        q[i] = w->qs + (size_t)(r + i) * w->row_bytes;
+        s[i] = w->scale + (size_t)(r + i) * w->blocks;
+        acc[i] = vdupq_n_f32(0.0f);
+    }
+
+    for (uint32_t b = 0; b < w->blocks; b++) {
+        const int8x16_t x0 = vld1q_s8(x->q + (size_t)b * QK);
+        const int8x16_t x1 = vld1q_s8(x->q + (size_t)b * QK + 16);
+        const float dx = x->scale[b];
+
+        for (uint32_t i = 0; i < ROWS; i++) {
+            const uint8x16_t p = vld1q_u8(q[i] + (size_t)b * 16);
+            const int8x16_t lo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(p, mask)), bias);
+            const int8x16_t hi = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(p, 4)), bias);
+            int32x4_t t = vdotq_s32(vdupq_n_s32(0), lo, x0);
+
+            t = vdotq_s32(t, hi, x1);
+            acc[i] = vfmaq_n_f32(acc[i], vcvtq_f32_s32(t), (float)s[i][b] * dx);
+        }
+    }
+
+    for (uint32_t i = 0; i < ROWS; i++)
+        out[r + i] = vaddvq_f32(acc[i]);
+}
+
+static void q8_rows(float *out, const qmat *w, const qact *x, uint32_t r)
+{
+    const uint8_t *q[ROWS];
+    const _Float16 *s[ROWS];
+    float32x4_t acc[ROWS];
+
+    for (uint32_t i = 0; i < ROWS; i++) {
+        q[i] = w->qs + (size_t)(r + i) * w->row_bytes;
+        s[i] = w->scale + (size_t)(r + i) * w->blocks;
+        acc[i] = vdupq_n_f32(0.0f);
+    }
+
+    for (uint32_t b = 0; b < w->blocks; b++) {
+        const int8x16_t x0 = vld1q_s8(x->q + (size_t)b * QK);
+        const int8x16_t x1 = vld1q_s8(x->q + (size_t)b * QK + 16);
+        const float dx = x->scale[b];
+
+        for (uint32_t i = 0; i < ROWS; i++) {
+            const int8_t *p = (const int8_t *)q[i] + (size_t)b * QK;
+            int32x4_t t = vdotq_s32(vdupq_n_s32(0), vld1q_s8(p), x0);
+
+            t = vdotq_s32(t, vld1q_s8(p + 16), x1);
+            acc[i] = vfmaq_n_f32(acc[i], vcvtq_f32_s32(t), (float)s[i][b] * dx);
+        }
+    }
+
+    for (uint32_t i = 0; i < ROWS; i++)
+        out[r + i] = vaddvq_f32(acc[i]);
+}
+
+/* Q4_1: nibbles are unsigned and at most 15, so they are valid int8 and go
+ * straight into SDOT with no bias to remove. The minimum is a per-block
+ * constant added to every weight, which contributes min * sum(x). */
+static void q4_1_rows(float *out, const qmat *w, const qact *x, uint32_t r)
+{
+    const uint8x16_t mask = vdupq_n_u8(0x0F);
+
+    for (uint32_t i = 0; i < ROWS; i++) {
+        const uint8_t *q = w->qs + (size_t)(r + i) * w->row_bytes;
+        const _Float16 *s = w->scale + (size_t)(r + i) * w->blocks;
+        const _Float16 *mn = w->min + (size_t)(r + i) * w->blocks;
+        float32x4_t acc = vdupq_n_f32(0.0f);
+        float bias = 0.0f;
+
+        for (uint32_t b = 0; b < w->blocks; b++) {
+            const uint8x16_t p = vld1q_u8(q + (size_t)b * 16);
+            int32x4_t t = vdotq_s32(vdupq_n_s32(0),
+                                    vreinterpretq_s8_u8(vandq_u8(p, mask)),
+                                    vld1q_s8(x->q + (size_t)b * QK));
+
+            t = vdotq_s32(t, vreinterpretq_s8_u8(vshrq_n_u8(p, 4)),
+                          vld1q_s8(x->q + (size_t)b * QK + 16));
+            acc = vfmaq_n_f32(acc, vcvtq_f32_s32(t), (float)s[b] * x->scale[b]);
+            bias += (float)mn[b] * x->sum[b];
+        }
+        out[r + i] = vaddvq_f32(acc) + bias;
+    }
+}
+
+/* Q6_K: one row at a time. Each 128-weight half unpacks into eight 16-lane
+ * vectors by recombining low nibbles from ql with 2-bit pieces from qh; every
+ * vector has its own int8 group scale. Group products stay in int32 lanes,
+ * weighted by the scale, and reduce once per super-block. */
+static float q6k_row(const block_q6_k *blk, uint32_t n, const qact *x)
+{
+    const uint8x16_t m4 = vdupq_n_u8(0x0F), m2 = vdupq_n_u8(0x03);
+    const int8x16_t off = vdupq_n_s8(32);
+    float32x4_t acc = vdupq_n_f32(0.0f);
+
+    for (uint32_t b = 0; b < n; b++) {
+        const int8_t *xq = x->qk + (size_t)b * QKK;
+        const uint8_t *ql = blk[b].ql, *qh = blk[b].qh;
+        const int8_t *sc = blk[b].scales;
+        int32x4_t t = vdupq_n_s32(0);
+
+        for (uint32_t half = 0; half < 2; half++) {
+            const uint8x16_t l0 = vld1q_u8(ql), l1 = vld1q_u8(ql + 16);
+            const uint8x16_t l2 = vld1q_u8(ql + 32), l3 = vld1q_u8(ql + 48);
+            const uint8x16_t h0 = vld1q_u8(qh), h1 = vld1q_u8(qh + 16);
+            int8x16_t v[8];
+
+            v[0] = vreinterpretq_s8_u8(vorrq_u8(vandq_u8(l0, m4), vshlq_n_u8(vandq_u8(h0, m2), 4)));
+            v[1] = vreinterpretq_s8_u8(vorrq_u8(vandq_u8(l1, m4), vshlq_n_u8(vandq_u8(h1, m2), 4)));
+            v[2] = vreinterpretq_s8_u8(vorrq_u8(vandq_u8(l2, m4), vshlq_n_u8(vandq_u8(vshrq_n_u8(h0, 2), m2), 4)));
+            v[3] = vreinterpretq_s8_u8(vorrq_u8(vandq_u8(l3, m4), vshlq_n_u8(vandq_u8(vshrq_n_u8(h1, 2), m2), 4)));
+            v[4] = vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8(l0, 4), vshlq_n_u8(vandq_u8(vshrq_n_u8(h0, 4), m2), 4)));
+            v[5] = vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8(l1, 4), vshlq_n_u8(vandq_u8(vshrq_n_u8(h1, 4), m2), 4)));
+            v[6] = vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8(l2, 4), vshlq_n_u8(vshrq_n_u8(h0, 6), 4)));
+            v[7] = vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8(l3, 4), vshlq_n_u8(vshrq_n_u8(h1, 6), 4)));
+
+            for (uint32_t i = 0; i < 8; i++) {
+                int32x4_t p = vdotq_s32(vdupq_n_s32(0), vsubq_s8(v[i], off),
+                                        vld1q_s8(xq + 16 * i));
+
+                t = vmlaq_n_s32(t, p, sc[i]);
+            }
+            xq += 128; ql += 64; qh += 32; sc += 8;
+        }
+        acc = vfmaq_n_f32(acc, vcvtq_f32_s32(t), (float)blk[b].d * x->kscale[b]);
+    }
+    return vaddvq_f32(acc);
+}
+
+void neon_matvec(float *out, const qmat *w, const qact *x,
+                 uint32_t r0, uint32_t r1)
+{
+    uint32_t r = r0;
+
+    if (w->type == GGML_Q6_K) {
+        for (; r < r1; r++)
+            out[r] = q6k_row((const block_q6_k *)(w->qs + (size_t)r * w->row_bytes),
+                             w->blocks, x);
+        return;
+    }
+    for (; r + ROWS <= r1; r += ROWS) {
+        if (w->type == GGML_Q4_0)
+            q4_rows(out, w, x, r);
+        else if (w->type == GGML_Q4_1)
+            q4_1_rows(out, w, x, r);
+        else
+            q8_rows(out, w, x, r);
+    }
+    /* Tail rows go through the reference. Row counts here are all multiples
+     * of four, so this is a correctness backstop, not a code path. */
+    if (r < r1)
+        qref_matvec(out, w, x, r, r1);
+}

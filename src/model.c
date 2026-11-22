@@ -73,6 +73,23 @@ static const gguf_tensor *want(const gguf_file *f, const char *name,
     return t;
 }
 
+/* Resolves a matrix and, when it is quantized, repacks it for streaming. */
+static int want_matrix(const gguf_file *f, const char *name, uint64_t ne0,
+                       uint64_t ne1, matrix *out)
+{
+    const gguf_tensor *t = want(f, name, ne0, ne1);
+
+    if (!t)
+        return -1;
+    out->t = t;
+    out->quant = t->type != GGML_F32 && t->type != GGML_F16;
+    if (out->quant && qmat_repack(&out->q, t, (uint32_t)ne0, (uint32_t)ne1) != 0) {
+        fprintf(stderr, "model: cannot repack %s\n", name);
+        return -1;
+    }
+    return 0;
+}
+
 int model_load(model *m, const gguf_file *f)
 {
     const gguf_kv *arch = gguf_find(f, "general.architecture");
@@ -159,6 +176,17 @@ int model_load(model *m, const gguf_file *f)
         fprintf(stderr, "model: out of memory\n");
         return -1;
     }
+    memset(&m->output_mat, 0, sizeof m->output_mat);
+    m->output_mat.t = m->output;
+    m->output_mat.quant = m->output->type != GGML_F32 && m->output->type != GGML_F16;
+    if (m->output_mat.quant
+        && qmat_repack(&m->output_mat.q, m->output, m->d_model, m->vocab) != 0) {
+        fprintf(stderr, "model: cannot repack the output projection\n");
+        model_free(m);
+        return -1;
+    }
+    m->quantized = m->output_mat.quant;
+    m->output_k = m->output->type == GGML_Q6_K;
 
     for (uint32_t i = 0; i < m->n_layers; i++) {
         layer *l = &m->layers[i];
@@ -168,15 +196,21 @@ int model_load(model *m, const gguf_file *f)
 
 #define TENSOR(field, suffix, a, b)                                       \
         snprintf(name, sizeof name, "blk.%u." suffix, i);                 \
-        l->field = want(f, name, (a), (b));                               \
-        if (!l->field) { model_free(m); return -1; }
+        if (want_matrix(f, name, (a), (b), &l->field) != 0) {             \
+            model_free(m); return -1;                                     \
+        }                                                                 \
+        m->quantized |= l->field.quant;
 
-        TENSOR(attn_norm, "attn_norm.weight",   m->d_model, 0)
+        snprintf(name, sizeof name, "blk.%u.attn_norm.weight", i);
+        l->attn_norm = want(f, name, m->d_model, 0);
+        snprintf(name, sizeof name, "blk.%u.ffn_norm.weight", i);
+        l->ffn_norm = want(f, name, m->d_model, 0);
+        if (!l->attn_norm || !l->ffn_norm) { model_free(m); return -1; }
+
         TENSOR(attn_q,    "attn_q.weight",      m->d_model, q_dim)
         TENSOR(attn_k,    "attn_k.weight",      m->d_model, kv_dim)
         TENSOR(attn_v,    "attn_v.weight",      m->d_model, kv_dim)
         TENSOR(attn_out,  "attn_output.weight", q_dim,      m->d_model)
-        TENSOR(ffn_norm,  "ffn_norm.weight",    m->d_model, 0)
         TENSOR(ffn_gate,  "ffn_gate.weight",    m->d_model, m->ffn_hidden)
         TENSOR(ffn_up,    "ffn_up.weight",      m->d_model, m->ffn_hidden)
         TENSOR(ffn_down,  "ffn_down.weight",    m->ffn_hidden, m->d_model)
@@ -187,6 +221,15 @@ int model_load(model *m, const gguf_file *f)
 
 void model_free(model *m)
 {
+    for (uint32_t i = 0; m->layers && i < m->n_layers; i++) {
+        layer *l = &m->layers[i];
+        matrix *all[] = { &l->attn_q, &l->attn_k, &l->attn_v, &l->attn_out,
+                          &l->ffn_gate, &l->ffn_up, &l->ffn_down };
+
+        for (size_t j = 0; j < sizeof all / sizeof *all; j++)
+            qmat_free(&all[j]->q);
+    }
+    qmat_free(&m->output_mat.q);
     free(m->layers);
     m->layers = NULL;
 }
