@@ -85,7 +85,7 @@ static void prepare(state *s, const float *x, uint32_t n)
 
 typedef struct {
     float *out;
-    const qmat *w;
+    const matrix *m;
     const qact *x;
 } mv_job;
 
@@ -93,20 +93,31 @@ static void mv_range(void *ctx, uint32_t b, uint32_t e)
 {
     const mv_job *j = ctx;
 
-    neon_matvec(j->out, j->w, j->x, b, e);
+    if (j->m->jk) {
+        /* The generated kernel works in whole tiles; whatever is left over
+         * at the end of a range goes to NEON. */
+        uint32_t tile = j->m->jk->sched.rows;
+        uint32_t whole = b + (e - b) / tile * tile;
+
+        jit_matvec(j->m->jk, j->out, &j->m->q, j->x, b, whole);
+        b = whole;
+    }
+    if (b < e)
+        neon_matvec(j->out, &j->m->q, j->x, b, e);
 }
 
 static void mv(state *s, float *out, const matrix *w, const float *x,
                uint32_t n_in, uint32_t n_out)
 {
-    mv_job job = { out, &w->q, &s->xq };
+    mv_job job = { out, w, &s->xq };
 
     if (!w->quant)
         ref_matvec(out, w->t, x, n_in, n_out);
     else if (s->ref_kernels)
         qref_matvec(out, &w->q, &s->xq, 0, n_out);
     else
-        pool_for(s->pool, n_out, 4, s->dynamic, mv_range, &job);
+        pool_for(s->pool, n_out, w->jk ? w->jk->sched.rows : 4, s->dynamic,
+                 mv_range, &job);
 }
 
 const float *forward(state *s, uint32_t token, uint32_t pos)

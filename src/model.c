@@ -74,8 +74,8 @@ static const gguf_tensor *want(const gguf_file *f, const char *name,
 }
 
 /* Resolves a matrix and, when it is quantized, repacks it for streaming. */
-static int want_matrix(const gguf_file *f, const char *name, uint64_t ne0,
-                       uint64_t ne1, matrix *out)
+static int want_matrix(const gguf_file *f, jit_ctx *jit, const char *name,
+                       uint64_t ne0, uint64_t ne1, matrix *out)
 {
     const gguf_tensor *t = want(f, name, ne0, ne1);
 
@@ -83,9 +83,15 @@ static int want_matrix(const gguf_file *f, const char *name, uint64_t ne0,
         return -1;
     out->t = t;
     out->quant = t->type != GGML_F32 && t->type != GGML_F16;
+    out->jk = NULL;
     if (out->quant && qmat_repack(&out->q, t, (uint32_t)ne0, (uint32_t)ne1) != 0) {
         fprintf(stderr, "model: cannot repack %s\n", name);
         return -1;
+    }
+    if (out->quant && jit) {
+        kalgo a = { t->type, (uint32_t)ne0 / QK };
+
+        out->jk = jit_get(jit, &a, NULL);     /* NULL for formats it skips */
     }
     return 0;
 }
@@ -176,6 +182,12 @@ int model_load(model *m, const gguf_file *f)
         fprintf(stderr, "model: out of memory\n");
         return -1;
     }
+    /* MARROW_KERNEL=neon turns generated kernels off, for measuring them. */
+    {
+        const char *k = getenv("MARROW_KERNEL");
+
+        m->jit = k && strcmp(k, "neon") == 0 ? NULL : jit_create();
+    }
     memset(&m->output_mat, 0, sizeof m->output_mat);
     m->output_mat.t = m->output;
     m->output_mat.quant = m->output->type != GGML_F32 && m->output->type != GGML_F16;
@@ -184,6 +196,12 @@ int model_load(model *m, const gguf_file *f)
         fprintf(stderr, "model: cannot repack the output projection\n");
         model_free(m);
         return -1;
+    }
+    m->output_mat.jk = NULL;
+    if (m->output_mat.quant && m->jit) {
+        kalgo a = { m->output->type, m->d_model / QK };
+
+        m->output_mat.jk = jit_get(m->jit, &a, NULL);
     }
     m->quantized = m->output_mat.quant;
     m->output_k = m->output->type == GGML_Q6_K;
@@ -196,7 +214,7 @@ int model_load(model *m, const gguf_file *f)
 
 #define TENSOR(field, suffix, a, b)                                       \
         snprintf(name, sizeof name, "blk.%u." suffix, i);                 \
-        if (want_matrix(f, name, (a), (b), &l->field) != 0) {             \
+        if (want_matrix(f, m->jit, name, (a), (b), &l->field) != 0) {             \
             model_free(m); return -1;                                     \
         }                                                                 \
         m->quantized |= l->field.quant;
@@ -230,6 +248,8 @@ void model_free(model *m)
             qmat_free(&all[j]->q);
     }
     qmat_free(&m->output_mat.q);
+    jit_destroy(m->jit);
+    m->jit = NULL;
     free(m->layers);
     m->layers = NULL;
 }

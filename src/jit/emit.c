@@ -34,7 +34,12 @@ void cbuf_destroy(cbuf *c)
 
 void cbuf_begin(cbuf *c)
 {
+    (void)c;
     pthread_jit_write_protect_np(0);
+}
+
+void cbuf_reset(cbuf *c)
+{
     c->n = 0;
 }
 

@@ -31,6 +31,7 @@ int main(void)
 
     /* long add(long a, long b) { return a + b; } */
     cbuf_begin(&c);
+    cbuf_reset(&c);
     emit(&c, a64_add_reg(0, 0, 1));
     emit(&c, a64_ret());
     cbuf_end(&c);
@@ -40,6 +41,7 @@ int main(void)
 
     /* long sum_to(long n, long unused) { long s = 0; while (n) s += n--; } */
     cbuf_begin(&c);
+    cbuf_reset(&c);
     emit(&c, a64_movz(2, 0, 0));                    /* s = 0 */
     {
         size_t skip = emit(&c, a64_cbz(0, 0));      /* if n == 0 goto done */
@@ -58,6 +60,7 @@ int main(void)
 
     for (long k = 1; k <= 3; k++) {
         cbuf_begin(&c);
+        cbuf_reset(&c);
         emit(&c, a64_movz(0, (unsigned)(k * 111), 0));
         emit(&c, a64_ret());
         cbuf_end(&c);

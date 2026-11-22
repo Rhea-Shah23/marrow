@@ -3,6 +3,7 @@
 
 #include "gguf.h"
 #include "quant.h"
+#include "jit/jit.h"
 
 /* A weight matrix. Float tensors are read in place from the mapping; Q4_0 and
  * Q8_0 ones are repacked into q at load, and t is kept for the shape. */
@@ -10,6 +11,7 @@ typedef struct {
     const gguf_tensor *t;
     qmat q;
     int quant;
+    const jit_kernel *jk;       /* generated kernel, or NULL for NEON */
 } matrix;
 
 typedef struct {
@@ -45,6 +47,7 @@ typedef struct {
     int quantized;                   /* any matrix is Q4_0 or Q8_0 */
 
     layer *layers;
+    jit_ctx *jit;                    /* owns the generated code */
 } model;
 
 /* Resolves every tensor the forward pass needs and checks its shape against

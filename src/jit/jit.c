@@ -46,7 +46,7 @@ static const jit_kernel *build(cbuf *c, jit_kernel *k, const kalgo *a,
 
     cbuf_begin(c);
     if (reset)
-        c->n = 0;
+        cbuf_reset(c);
     at = kernel_lower(c, a, s);
     /* cbuf_end invalidates the icache from the start of the buffer to the
      * last instruction written, which is more than this kernel needs but

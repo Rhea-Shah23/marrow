@@ -32,7 +32,8 @@ typedef struct {
 int  cbuf_create(cbuf *c, size_t max_insns);
 void cbuf_destroy(cbuf *c);
 
-void cbuf_begin(cbuf *c);       /* make writable, start over */
+void cbuf_begin(cbuf *c);       /* make writable; appends after what is there */
+void cbuf_reset(cbuf *c);       /* forget everything emitted so far */
 void cbuf_end(cbuf *c);         /* make executable, flush icache */
 
 /* Returns the instruction's index, which doubles as a label. */
