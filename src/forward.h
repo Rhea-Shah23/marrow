@@ -44,8 +44,15 @@ typedef struct {
      * threads; without one everything runs on the calling thread. */
     pool *pool;
     int dynamic;            /* dynamic rather than static row scheduling */
+    int fuse;               /* fused decode path; MARROW_FUSE=0 turns it off */
 
     uint32_t max_seq;
+
+    /* Where a decode step's time goes, in nanoseconds, summed over steps. Only
+     * filled in when profile is set, since the clock reads are not free. */
+    int profile;
+    uint64_t ns_total, ns_matvec, ns_attention, ns_quantize;
+    uint64_t steps;
 
     /* Prefill scratch, allocated by state_reserve_batch. Everything is laid
      * out token-major: row t of an [n][width] array is token t. */

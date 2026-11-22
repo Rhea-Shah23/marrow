@@ -44,7 +44,8 @@ typedef struct {
     const gguf_tensor *rope_freqs;   /* NULL when rope needs no scaling */
     matrix output_mat;               /* the projection to logits */
     int output_k;                    /* output projection reads Q8_K activations */
-    int quantized;                   /* any matrix is Q4_0 or Q8_0 */
+    int quantized;                   /* any matrix is quantized */
+    int all_quant;                   /* every matrix is, so activations are only ever read as int8 */
 
     layer *layers;
     jit_ctx *jit;                    /* owns the generated code */

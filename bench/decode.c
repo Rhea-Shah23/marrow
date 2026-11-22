@@ -131,6 +131,7 @@ int main(int argc, char **argv)
                                          (uint32_t)t.n, NULL, NULL), m.vocab);
     t_prefill = now_sec();
 
+    st.profile = 1;
     for (uint32_t i = 0; i < n_new; i++) {
         uint32_t pos = (uint32_t)t.n + i;
         double a, b;
@@ -188,6 +189,18 @@ int main(int argc, char **argv)
             printf("  latency p99    %.2f ms\n", pct(gap, produced, 99) * 1e3);
             printf("  latency min    %.2f ms\n", gap[0] * 1e3);
             printf("  latency max    %.2f ms\n", gap[produced - 1] * 1e3);
+            if (st.steps) {
+                double tot = (double)st.ns_total;
+
+                printf("\nwhere a decode step goes\n");
+                printf("  matvec         %5.1f %%  (%.2f ms)\n", 100.0 * (double)st.ns_matvec / tot,
+                       (double)st.ns_matvec / (double)st.steps / 1e6);
+                printf("  quantize x     %5.1f %%\n", 100.0 * (double)st.ns_quantize / tot);
+                printf("  attention      %5.1f %%\n", 100.0 * (double)st.ns_attention / tot);
+                printf("  everything else%5.1f %%  (norms, rope, silu, residuals)\n",
+                       100.0 * (tot - (double)st.ns_matvec - (double)st.ns_quantize
+                                - (double)st.ns_attention) / tot);
+            }
             printf("\nbandwidth\n");
             printf("  achieved       %.2f GB/s\n", achieved);
             if (peak > 0) {

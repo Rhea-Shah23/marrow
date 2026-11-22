@@ -204,6 +204,7 @@ int model_load(model *m, const gguf_file *f)
         m->output_mat.jk = jit_get(m->jit, &a, NULL);
     }
     m->quantized = m->output_mat.quant;
+    m->all_quant = m->output_mat.quant;
     m->output_k = m->output->type == GGML_Q6_K;
 
     for (uint32_t i = 0; i < m->n_layers; i++) {
@@ -217,7 +218,8 @@ int model_load(model *m, const gguf_file *f)
         if (want_matrix(f, m->jit, name, (a), (b), &l->field) != 0) {             \
             model_free(m); return -1;                                     \
         }                                                                 \
-        m->quantized |= l->field.quant;
+        m->quantized |= l->field.quant;                                   \
+        m->all_quant &= l->field.quant;
 
         snprintf(name, sizeof name, "blk.%u.attn_norm.weight", i);
         l->attn_norm = want(f, name, m->d_model, 0);
