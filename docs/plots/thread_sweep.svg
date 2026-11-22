@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<rect width="640" height="400" fill="#ffffff"/>
+<text x="64" y="22" font-size="14" font-weight="600" fill="#1a1a1a">Decode bandwidth by thread count</text>
+<line x1="64" x2="616" y1="36.0" y2="36.0" stroke="#e4e4e4"/>
+<text x="56" y="40.0" font-size="11" text-anchor="end" fill="#6b6b6b">1000</text>
+<line x1="64" x2="616" y1="114.0" y2="114.0" stroke="#e4e4e4"/>
+<text x="56" y="118.0" font-size="11" text-anchor="end" fill="#6b6b6b">750</text>
+<line x1="64" x2="616" y1="192.0" y2="192.0" stroke="#e4e4e4"/>
+<text x="56" y="196.0" font-size="11" text-anchor="end" fill="#6b6b6b">500</text>
+<line x1="64" x2="616" y1="270.0" y2="270.0" stroke="#e4e4e4"/>
+<text x="56" y="274.0" font-size="11" text-anchor="end" fill="#6b6b6b">250</text>
+<line x1="64" x2="616" y1="348.0" y2="348.0" stroke="#e4e4e4"/>
+<text x="56" y="352.0" font-size="11" text-anchor="end" fill="#6b6b6b">0</text>
+<text x="64.0" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">1</text>
+<text x="125.3" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">2</text>
+<text x="186.7" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">3</text>
+<text x="248.0" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">4</text>
+<text x="309.3" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">5</text>
+<text x="370.7" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">6</text>
+<text x="432.0" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">7</text>
+<text x="493.3" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">8</text>
+<text x="554.7" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">9</text>
+<text x="616.0" y="364" font-size="11" text-anchor="middle" fill="#6b6b6b">10</text>
+<text x="340.0" y="390" font-size="12" text-anchor="middle" fill="#6b6b6b">threads</text>
+<text x="16" y="192.0" font-size="12" text-anchor="middle" fill="#6b6b6b" transform="rotate(-90 16 192.0)">GB/s of weights streamed per second</text>
+<polyline points="64.0,344.9 125.3,343.4 186.7,342.8 248.0,345.5 309.3,345.8 370.7,346.1 432.0,346.3 493.3,346.2 554.7,346.3 616.0,346.5" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="64.0" cy="344.9" r="3" fill="#2a6fdb"/>
+<circle cx="125.3" cy="343.4" r="3" fill="#2a6fdb"/>
+<circle cx="186.7" cy="342.8" r="3" fill="#2a6fdb"/>
+<circle cx="248.0" cy="345.5" r="3" fill="#2a6fdb"/>
+<circle cx="309.3" cy="345.8" r="3" fill="#2a6fdb"/>
+<circle cx="370.7" cy="346.1" r="3" fill="#2a6fdb"/>
+<circle cx="432.0" cy="346.3" r="3" fill="#2a6fdb"/>
+<circle cx="493.3" cy="346.2" r="3" fill="#2a6fdb"/>
+<circle cx="554.7" cy="346.3" r="3" fill="#2a6fdb"/>
+<circle cx="616.0" cy="346.5" r="3" fill="#2a6fdb"/>
+<text x="622.0" y="340.5" font-size="12" fill="#2a6fdb">efficiency cores</text>
+<polyline points="64.0,336.3 125.3,329.4 186.7,327.9 248.0,327.2 309.3,323.4 370.7,320.6 432.0,325.0 493.3,332.5 554.7,331.1 616.0,335.2" fill="none" stroke="#d9541e" stroke-width="2"/>
+<circle cx="64.0" cy="336.3" r="3" fill="#d9541e"/>
+<circle cx="125.3" cy="329.4" r="3" fill="#d9541e"/>
+<circle cx="186.7" cy="327.9" r="3" fill="#d9541e"/>
+<circle cx="248.0" cy="327.2" r="3" fill="#d9541e"/>
+<circle cx="309.3" cy="323.4" r="3" fill="#d9541e"/>
+<circle cx="370.7" cy="320.6" r="3" fill="#d9541e"/>
+<circle cx="432.0" cy="325.0" r="3" fill="#d9541e"/>
+<circle cx="493.3" cy="332.5" r="3" fill="#d9541e"/>
+<circle cx="554.7" cy="331.1" r="3" fill="#d9541e"/>
+<circle cx="616.0" cy="335.2" r="3" fill="#d9541e"/>
+<text x="622.0" y="329.2" font-size="12" fill="#d9541e">performance cores</text>
+<line x1="64" x2="616" y1="313.3" y2="313.3" stroke="#6b6b6b" stroke-dasharray="5 4"/>
+<text x="612" y="308.3" font-size="11" text-anchor="end" fill="#6b6b6b">measured read bandwidth 111 GB/s</text>
+</svg>

@@ -1,1 +1,5 @@
 model,ctx,chunks,scored_tokens,perplexity
+models/Llama-3.2-1B-Instruct-F16.gguf,512,40,10200,14.4203
+models/Llama-3.2-1B-Instruct-Q8_0.gguf,512,40,10200,14.4513
+models/Llama-3.2-1B-Instruct-Q4_0.gguf,512,40,10200,16.0101
+models/Llama-3.2-3B-Instruct-Q4_0.gguf,512,40,10200,12.0447

@@ -70,15 +70,15 @@ are in [docs/SPEC.md](docs/SPEC.md).
 | # | Phase | Exit criterion | Status |
 |---|---|---|---|
 | 1 | Loader, tokenizer, fp32 forward pass | Coherent text; logits match PyTorch | done |
-| 2 | Measurement harness and roofline | Bandwidth measured; ceiling predicted in writing | **current** |
-| 3 | Quantization, hand-written NEON kernel | Perplexity table; a number for the JIT to beat | |
-| 4 | Threading and memory | 70% of measured bandwidth | |
-| 5 | ARM64 assembler | Generated code runs; encoder verified instruction by instruction | |
-| 6 | JIT the decode kernel | Beats the hand-written baseline | |
-| 7 | Kernel IR, schedules, autotuner | Search beats the hand-picked schedule | |
-| 8 | Prefill | Within 2× of llama.cpp; TTFT reported separately | |
-| 9 | Fusion pass and final optimization | 80% of measured bandwidth | |
-| 10 | The writeup | Every number reproducible from a clean checkout | |
+| 2 | Measurement harness and roofline | Bandwidth measured; ceiling predicted in writing | done |
+| 3 | Quantization, hand-written NEON kernel | Perplexity table; a number for the JIT to beat | done |
+| 4 | Threading and memory | 70% of measured bandwidth | done |
+| 5 | ARM64 assembler | Generated code runs; encoder verified instruction by instruction | done |
+| 6 | JIT the decode kernel | Beats the hand-written baseline | ties (see report) |
+| 7 | Kernel IR, schedules, autotuner | Search beats the hand-picked schedule | done |
+| 8 | Prefill | Within 2× of llama.cpp; TTFT reported separately | done, llama.cpp unmeasured |
+| 9 | Fusion pass and final optimization | 80% of measured bandwidth | partial: 72% Q4_0, 79–85% Q8_0/f16 |
+| 10 | The writeup | Every number reproducible from a clean checkout | [docs/report.md](docs/report.md) |
 
 ## Progress
 
@@ -122,6 +122,13 @@ and this implementation stays as the oracle those faster paths are checked again
 
 Next: the measurement harness. Phase 2 establishes the bandwidth ceiling every later number is
 reported against, and writes down a predicted tok/s before any optimisation begins.
+
+**Phases 2–10.** See [docs/report.md](docs/report.md) for all measurements. Headline: the CPU
+reads 111 GB/s of the advertised ~120; Llama-3.2-3B-Q4_0 decodes at 40.5 tok/s (70% of that
+ceiling), 1B Q4_0 at 104.5 tok/s, with generated kernels that tie (not beat) well-laid-out
+hand-written NEON. Not measured: the llama.cpp comparison, and perplexity on the full split
+(40-chunk subset reported). `make test` runs the correctness suite; `bench/run.sh full`
+reproduces the numbers.
 
 ## Running
 
