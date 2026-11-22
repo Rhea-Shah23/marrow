@@ -194,7 +194,7 @@ long kernel_lower(cbuf *c, const kalgo *a, const ksched *s)
                 uint32_t k = temp_ctr++ % s->temps;
                 uint32_t off = i * row_bytes + blk * data;
 
-                emit(c, a64_eor_16b(tt[k], tt[k], tt[k]));
+                emit(c, a64_movi_16b(tt[k], 0));
                 if (q4) {
                     emit(c, a64_ldr_q(tw[k], 11, off));
                     emit(c, a64_and_16b(tl[k], tw[k], mask));
