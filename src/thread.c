@@ -194,21 +194,32 @@ void pool_for(pool *p, uint32_t n, uint32_t align, int dynamic,
         ;
 }
 
-static uint32_t perf_cores(void)
+/* Default worker count: every physical core but two.
+ *
+ * Measured on an M4 (4 performance + 6 efficiency cores), decode bandwidth
+ * climbs through eight threads, which spill onto efficiency cores even at the
+ * performance QoS class, and falls off a cliff at ten: with every core
+ * running a spinning worker, the OS has nowhere to put anything else and the
+ * barriers start waiting on descheduled threads. Two cores of headroom is the
+ * rule that fits that curve. Never fewer than the performance cores. */
+static uint32_t default_threads(void)
 {
-    int n = 0;
-    size_t len = sizeof n;
+    int all = 0, perf = 0;
+    size_t len = sizeof all;
 
-    if (sysctlbyname("hw.perflevel0.physicalcpu", &n, &len, NULL, 0) != 0 || n < 1)
-        n = 4;
-    return (uint32_t)n;
+    if (sysctlbyname("hw.physicalcpu", &all, &len, NULL, 0) != 0 || all < 1)
+        all = 4;
+    len = sizeof perf;
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &perf, &len, NULL, 0) != 0 || perf < 1)
+        perf = 4;
+    return (uint32_t)(all - 2 > perf ? all - 2 : perf);
 }
 
 pool *pool_from_env(int *dynamic)
 {
     const char *t = getenv("MARROW_THREADS"), *q = getenv("MARROW_QOS");
     const char *s = getenv("MARROW_SCHED");
-    uint32_t n = t ? (uint32_t)strtoul(t, NULL, 10) : perf_cores();
+    uint32_t n = t ? (uint32_t)strtoul(t, NULL, 10) : default_threads();
     pool_qos qos = POOL_QOS_PERFORMANCE;
 
     if (q && strcmp(q, "eff") == 0)

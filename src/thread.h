@@ -43,7 +43,7 @@ void pool_for(pool *p, uint32_t n, uint32_t align, int dynamic,
 /* Builds a pool from the environment, so every tool in the project can be
  * swept without each growing its own flags:
  *
- *   MARROW_THREADS  worker count, default the number of performance cores
+ *   MARROW_THREADS  worker count, default all physical cores but two
  *   MARROW_QOS      perf (default), eff or default
  *   MARROW_SCHED    dynamic (default) or static
  */
