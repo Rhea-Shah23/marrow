@@ -126,8 +126,8 @@ reported against, and writes down a predicted tok/s before any optimisation begi
 **Phases 2–10.** See [docs/report.md](docs/report.md) for all measurements. Headline: the CPU
 reads 111 GB/s of the advertised ~120; Llama-3.2-3B-Q4_0 decodes at 40.5 tok/s (70% of that
 ceiling), 1B Q4_0 at 104.5 tok/s, with generated kernels that tie (not beat) well-laid-out
-hand-written NEON. Not measured: the llama.cpp comparison, and perplexity on the full split
-(40-chunk subset reported). `make test` runs the correctness suite; `bench/run.sh full`
+hand-written NEON. Deliberately skipped: the llama.cpp comparison (`bench/run.sh llama` is
+there if you want to run it) and perplexity on the full split (40-chunk subset reported). `make test` runs the correctness suite; `bench/run.sh full`
 reproduces the numbers.
 
 ## Running
