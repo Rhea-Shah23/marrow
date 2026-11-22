@@ -16,6 +16,7 @@ int state_init(state *s, const model *m, uint32_t max_seq)
 
     memset(s, 0, sizeof *s);
     s->m = m;
+    s->pool = pool_from_env(&s->dynamic);
     {
         uint32_t widest = d > q_dim ? d : q_dim;
 
@@ -71,6 +72,7 @@ void state_free(state *s)
     free(s->att); free(s->logits);
     free(s->k_cache); free(s->v_cache); free(s->inv_freq);
     qact_free(&s->xq);
+    pool_destroy(s->pool);
     memset(s, 0, sizeof *s);
 }
 
@@ -81,15 +83,30 @@ static void prepare(state *s, const float *x, uint32_t n)
         qact_quantize(&s->xq, x, n);
 }
 
+typedef struct {
+    float *out;
+    const qmat *w;
+    const qact *x;
+} mv_job;
+
+static void mv_range(void *ctx, uint32_t b, uint32_t e)
+{
+    const mv_job *j = ctx;
+
+    neon_matvec(j->out, j->w, j->x, b, e);
+}
+
 static void mv(state *s, float *out, const matrix *w, const float *x,
                uint32_t n_in, uint32_t n_out)
 {
+    mv_job job = { out, &w->q, &s->xq };
+
     if (!w->quant)
         ref_matvec(out, w->t, x, n_in, n_out);
     else if (s->ref_kernels)
         qref_matvec(out, &w->q, &s->xq, 0, n_out);
     else
-        neon_matvec(out, &w->q, &s->xq, 0, n_out);
+        pool_for(s->pool, n_out, 4, s->dynamic, mv_range, &job);
 }
 
 const float *forward(state *s, uint32_t token, uint32_t pos)

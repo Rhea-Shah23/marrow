@@ -3,6 +3,7 @@
 
 #include "model.h"
 #include "quant.h"
+#include "thread.h"
 
 /* Everything one generation needs that is not the weights.
  *
@@ -37,6 +38,11 @@ typedef struct {
     /* Use the scalar oracle for quantized matrices instead of NEON. Only the
      * tests turn this on. */
     int ref_kernels;
+
+    /* Optional. With a pool the quantized matvecs split their rows across
+     * threads; without one everything runs on the calling thread. */
+    pool *pool;
+    int dynamic;            /* dynamic rather than static row scheduling */
 
     uint32_t max_seq;
 } state;
