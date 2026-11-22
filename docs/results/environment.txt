@@ -1,0 +1,6 @@
+date           2026-11-22T19:23:41Z
+commit         b4b89cc+dirty
+chip           Apple M4
+os             26.6.2
+power          AC Power
+cpu speed cap  100%

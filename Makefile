@@ -41,6 +41,7 @@ build/%: bench/%.c $(LIB_OBJ) | build
 	@$(SIGN)
 
 bench: $(BENCH_BIN)
+	@./bench/run.sh quick
 
 test: $(TEST_BIN)
 	@fail=0; for t in $(TEST_BIN); do \
