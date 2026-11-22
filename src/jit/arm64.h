@@ -77,6 +77,19 @@ static inline insn a64_ldr_w(int rt, int rn, unsigned byte_off)
 static inline insn a64_prfm(int prfop, int rn, unsigned byte_off)
 { return 0xF9800000u | (byte_off / 8 & 0xFFF) << 10 | (unsigned)rn << 5 | (unsigned)prfop; }
 
+static inline insn a64_nop(void) { return 0xD503201Fu; }
+
+/* STP dt1, dt2, [sp, #off]!  and  LDP dt1, dt2, [sp], #off. The only stack
+ * traffic the generator needs: d8-d15 are callee-saved, so a kernel that wants
+ * more than the 24 free vector registers spills them around its body. */
+static inline insn a64_stp_d_pre_sp(int vt1, int vt2, int byte_off)
+{ return 0x6D800000u | ((unsigned)(byte_off / 8) & 0x7F) << 15
+       | (unsigned)vt2 << 10 | 31u << 5 | (unsigned)vt1; }
+
+static inline insn a64_ldp_d_post_sp(int vt1, int vt2, int byte_off)
+{ return 0x6CC00000u | ((unsigned)(byte_off / 8) & 0x7F) << 15
+       | (unsigned)vt2 << 10 | 31u << 5 | (unsigned)vt1; }
+
 static inline insn a64_ret(void) { return 0xD65F03C0u; }
 
 /* ---- control flow --------------------------------------------------------
@@ -150,6 +163,14 @@ static inline insn a64_movi_16b(int vd, unsigned imm8)
 /* SDOT vd.4s, vn.16b, vm.16b: four 4-way int8 dot products accumulated. */
 static inline insn a64_sdot(int vd, int vn, int vm)
 { return 0x4E809400u | (unsigned)vm << 16 | (unsigned)vn << 5 | (unsigned)vd; }
+
+/* USDOT vd.4s, vn.16b, vm.16b: as SDOT, but vn holds unsigned bytes. This is
+ * what lets Q4_0 nibbles (0..15) be multiplied against signed activations
+ * without first subtracting the bias of 8 from every weight; the bias is
+ * instead removed once per block from a precomputed activation sum. Needs
+ * FEAT_I8MM, which the M4 has. */
+static inline insn a64_usdot(int vd, int vn, int vm)
+{ return 0x4E809C00u | (unsigned)vm << 16 | (unsigned)vn << 5 | (unsigned)vd; }
 
 /* ---- vector float -------------------------------------------------------- */
 

@@ -45,6 +45,47 @@ static void q4_rows(float *out, const qmat *w, const qact *x, uint32_t r)
         out[r + i] = vaddvq_f32(acc[i]);
 }
 
+/* The same kernel with the bias handled the other way. USDOT multiplies the
+ * raw unsigned nibbles by the signed activations directly, which drops two
+ * vector subtracts per block per row. The bias of 8 then contributes
+ * -8 * sum(x) * scale to every block, folded in with one multiply-add per
+ * block from a precomputed array. This is what a careful person writes once
+ * they know the instruction exists, so it is the baseline; the subtract form
+ * above is kept to measure what the instruction is worth. */
+static void q4_rows_usdot(float *out, const qmat *w, const qact *x, uint32_t r)
+{
+    const uint8x16_t mask = vdupq_n_u8(0x0F);
+    const uint8_t *q[ROWS];
+    const _Float16 *s[ROWS];
+    float32x4_t acc[ROWS];
+    float bias[ROWS] = {0};
+
+    for (uint32_t i = 0; i < ROWS; i++) {
+        q[i] = w->qs + (size_t)(r + i) * w->row_bytes;
+        s[i] = w->scale + (size_t)(r + i) * w->blocks;
+        acc[i] = vdupq_n_f32(0.0f);
+    }
+
+    for (uint32_t b = 0; b < w->blocks; b++) {
+        const int8x16_t x0 = vld1q_s8(x->q + (size_t)b * QK);
+        const int8x16_t x1 = vld1q_s8(x->q + (size_t)b * QK + 16);
+        const float dx = x->scale[b], nx = x->nsum[b];
+
+        for (uint32_t i = 0; i < ROWS; i++) {
+            const uint8x16_t p = vld1q_u8(q[i] + (size_t)b * 16);
+            const float d = (float)s[i][b];
+            int32x4_t t = vusdotq_s32(vdupq_n_s32(0), vandq_u8(p, mask), x0);
+
+            t = vusdotq_s32(t, vshrq_n_u8(p, 4), x1);
+            acc[i] = vfmaq_n_f32(acc[i], vcvtq_f32_s32(t), d * dx);
+            bias[i] += d * nx;
+        }
+    }
+
+    for (uint32_t i = 0; i < ROWS; i++)
+        out[r + i] = vaddvq_f32(acc[i]) + bias[i];
+}
+
 static void q8_rows(float *out, const qmat *w, const qact *x, uint32_t r)
 {
     const uint8_t *q[ROWS];
@@ -148,8 +189,8 @@ static float q6k_row(const block_q6_k *blk, uint32_t n, const qact *x)
     return vaddvq_f32(acc);
 }
 
-void neon_matvec(float *out, const qmat *w, const qact *x,
-                 uint32_t r0, uint32_t r1)
+static void matvec_impl(float *out, const qmat *w, const qact *x,
+                        uint32_t r0, uint32_t r1, int usdot)
 {
     uint32_t r = r0;
 
@@ -161,7 +202,7 @@ void neon_matvec(float *out, const qmat *w, const qact *x,
     }
     for (; r + ROWS <= r1; r += ROWS) {
         if (w->type == GGML_Q4_0)
-            q4_rows(out, w, x, r);
+            (usdot ? q4_rows_usdot : q4_rows)(out, w, x, r);
         else if (w->type == GGML_Q4_1)
             q4_1_rows(out, w, x, r);
         else
@@ -171,4 +212,16 @@ void neon_matvec(float *out, const qmat *w, const qact *x,
      * of four, so this is a correctness backstop, not a code path. */
     if (r < r1)
         qref_matvec(out, w, x, r, r1);
+}
+
+void neon_matvec(float *out, const qmat *w, const qact *x,
+                 uint32_t r0, uint32_t r1)
+{
+    matvec_impl(out, w, x, r0, r1, 1);
+}
+
+void neon_matvec_sub(float *out, const qmat *w, const qact *x,
+                     uint32_t r0, uint32_t r1)
+{
+    matvec_impl(out, w, x, r0, r1, 0);
 }

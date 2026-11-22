@@ -80,6 +80,13 @@ int main(void)
     T("sdot v0.4s, v1.16b, v2.16b",     a64_sdot(0, 1, 2)),
     T("sdot v29.4s, v30.16b, v31.16b",  a64_sdot(29, 30, 31)),
 
+    T("usdot v3.4s, v4.16b, v5.16b",    a64_usdot(3, 4, 5)),
+    T("usdot v28.4s, v29.16b, v30.16b", a64_usdot(28, 29, 30)),
+    T("nop",                            a64_nop()),
+    T("stp d8, d9, [sp, #-64]!",        a64_stp_d_pre_sp(8, 9, -64)),
+    T("stp d14, d15, [sp, #-16]!",      a64_stp_d_pre_sp(14, 15, -16)),
+    T("ldp d8, d9, [sp], #64",          a64_ldp_d_post_sp(8, 9, 64)),
+    T("ldp d14, d15, [sp], #16",        a64_ldp_d_post_sp(14, 15, 16)),
     T("scvtf v0.4s, v1.4s",             a64_scvtf_4s(0, 1)),
     T("fmla v2.4s, v3.4s, v4.4s",       a64_fmla_4s(2, 3, 4)),
     T("fmla v5.4s, v6.4s, v7.s[0]",     a64_fmla_elem(5, 6, 7, 0)),
@@ -119,7 +126,7 @@ int main(void)
     fclose(fp);
 
     snprintf(cmd, sizeof cmd,
-             "cd %s && clang -c -arch arm64 -march=armv8.6-a+dotprod+fp16 "
+             "cd %s && clang -c -arch arm64 -march=armv8.6-a+dotprod+fp16+i8mm "
              "t.s -o t.o 2>&1 && otool -t t.o > words.txt", dir);
     if (system(cmd) != 0) {
         fprintf(stderr, "assembler failed; see %s\n", dir);

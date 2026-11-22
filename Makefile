@@ -19,7 +19,7 @@ DEP := $(LIB_OBJ:.o=.d) build/main.d $(TEST_BIN:%=%.d) $(BENCH_BIN:%=%.d)
 all: $(BIN)
 
 $(BIN): $(LIB_OBJ) build/main.o
-	$(CC) $(LDFLAGS) -o $@ $^
+	$(CC) $(LDFLAGS) -o $@ $(filter %.o,$^)
 	@$(SIGN)
 
 build/%.o: src/%.c | build

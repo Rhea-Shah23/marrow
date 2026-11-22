@@ -27,9 +27,10 @@ int qact_init(qact *a, uint32_t n)
     a->q = alloc16(n);
     a->scale = alloc16((size_t)(n / QK + 1) * sizeof *a->scale);
     a->sum = alloc16((size_t)(n / QK + 1) * sizeof *a->sum);
+    a->nsum = alloc16((size_t)(n / QK + 1) * sizeof *a->nsum);
     a->qk = alloc16(n);
     a->kscale = alloc16((size_t)(n / QKK + 1) * sizeof *a->kscale);
-    if (!a->q || !a->scale || !a->sum || !a->qk || !a->kscale) {
+    if (!a->q || !a->scale || !a->sum || !a->nsum || !a->qk || !a->kscale) {
         qact_free(a);
         return -1;
     }
@@ -38,7 +39,7 @@ int qact_init(qact *a, uint32_t n)
 
 void qact_free(qact *a)
 {
-    free(a->q); free(a->scale); free(a->sum); free(a->qk); free(a->kscale);
+    free(a->q); free(a->scale); free(a->sum); free(a->nsum); free(a->qk); free(a->kscale);
     memset(a, 0, sizeof *a);
 }
 
@@ -69,6 +70,7 @@ void qact_quantize(qact *a, const float *x, uint32_t n)
             isum += q;
         }
         a->sum[b] = a->scale[b] * (float)isum;
+        a->nsum[b] = -8.0f * a->sum[b];
     }
 }
 

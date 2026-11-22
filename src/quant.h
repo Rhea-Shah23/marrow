@@ -55,7 +55,10 @@ typedef struct {
  *
  * The scale is rounded through fp16 before use, as llama.cpp does, so that
  * both engines multiply by the same number and perplexities are comparable.
- * sum holds scale * sum(q) per block, which Q4_1's minimum term needs.
+ * sum holds scale * sum(q) per block, which Q4_1's minimum term needs. nsum is
+ * -8 times that: Q4_0 weights are stored biased by 8, and a kernel that
+ * multiplies the raw unsigned nibbles can remove the bias afterwards with one
+ * multiply-add per block instead of subtracting 8 from every weight.
  *
  * qk and kscale are the same vector quantized again with 256-wide blocks and
  * an unrounded float scale. That is the activation format Q6_K pairs with. */
@@ -63,6 +66,7 @@ typedef struct {
     int8_t *q;
     float  *scale;
     float  *sum;
+    float  *nsum;           /* -8 * sum, the Q4_0 bias correction */
     int8_t *qk;
     float  *kscale;
     uint32_t n;
