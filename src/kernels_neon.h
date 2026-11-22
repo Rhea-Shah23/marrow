@@ -16,12 +16,6 @@
 void neon_matvec(float *out, const qmat *w, const qact *x,
                  uint32_t r0, uint32_t r1);
 
-/* The same kernel with the Q4_0 bias removed by subtracting 8 from every
- * weight instead of by correction. Slower; kept so the cost of not knowing
- * about USDOT can be measured. */
-void neon_matvec_sub(float *out, const qmat *w, const qact *x,
-                     uint32_t r0, uint32_t r1);
-
 /* Rows [r0, r1) of out = w * x for row-major fp16 weights. */
 void neon_matvec_f16(float *out, const _Float16 *w, const float *x,
                      uint32_t n_in, uint32_t r0, uint32_t r1);

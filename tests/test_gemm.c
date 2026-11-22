@@ -87,7 +87,7 @@ int main(void)
     for (int f = 0; f < 2; f++)
         for (size_t i = 0; i < sizeof ns / sizeof *ns; i++) {
             run(f ? GGML_Q8_0 : GGML_Q4_0, 64, 512, ns[i]);
-            run(f ? GGML_Q8_0 : GGML_Q4_0, 10, 2048, ns[i]);  /* row remainder */
+            run(f ? GGML_Q8_0 : GGML_Q4_0, 12, 2048, ns[i]);  /* three row groups */
         }
     if (!failures)
         printf("%d shapes match the per-token oracle  ", cases);

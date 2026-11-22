@@ -116,20 +116,31 @@ static void tile_q4(float *out, uint32_t stride, const qmat *w, const qbatch *x,
         uint8x16_t wc[RP][4];
         float32x4_t S[RP];
 
-        for (uint32_t i = 0; i < nrp; i++) {
-            const uint8_t *q0 = w->qs + (size_t)(r + 2 * i) * w->row_bytes + (size_t)b * 16;
-            const uint8x16_t v0 = vld1q_u8(q0);
-            const uint8x16_t v1 = vld1q_u8(q0 + w->row_bytes);
-            const uint8x16_t l0 = vandq_u8(v0, mask), l1 = vandq_u8(v1, mask);
-            const uint8x16_t h0 = vshrq_n_u8(v0, 4), h1 = vshrq_n_u8(v1, 4);
-            const float d0 = (float)w->scale[(size_t)(r + 2 * i) * w->blocks + b];
-            const float d1 = (float)w->scale[(size_t)(r + 2 * i + 1) * w->blocks + b];
+        /* The four-row layout: vector j holds, for rows 0..3 in turn, four
+         * source bytes. Zipping two of them at 32-bit granularity yields
+         * [row0 | row1] and [row2 | row3] as 8-byte halves -- the row pairs
+         * SMMLA wants -- so one group of four rows is two pairs. */
+        {
+            const uint8_t *q0 = w->qs + ((size_t)(r / 4) * w->blocks + b) * 64;
+            uint32x4_t lo[4], hi[4];
+            const _Float16 *sc = w->scale + ((size_t)(r / 4) * w->blocks + b) * 4;
 
-            wc[i][0] = vreinterpretq_u8_u64(vzip1q_u64(vreinterpretq_u64_u8(l0), vreinterpretq_u64_u8(l1)));
-            wc[i][1] = vreinterpretq_u8_u64(vzip2q_u64(vreinterpretq_u64_u8(l0), vreinterpretq_u64_u8(l1)));
-            wc[i][2] = vreinterpretq_u8_u64(vzip1q_u64(vreinterpretq_u64_u8(h0), vreinterpretq_u64_u8(h1)));
-            wc[i][3] = vreinterpretq_u8_u64(vzip2q_u64(vreinterpretq_u64_u8(h0), vreinterpretq_u64_u8(h1)));
-            S[i] = (float32x4_t){ d0, d0, d1, d1 };
+            for (uint32_t k = 0; k < 4; k++) {
+                const uint8x16_t v = vld1q_u8(q0 + 16 * k);
+
+                lo[k] = vreinterpretq_u32_u8(vandq_u8(v, mask));
+                hi[k] = vreinterpretq_u32_u8(vshrq_n_u8(v, 4));
+            }
+            wc[0][0] = vreinterpretq_u8_u32(vzip1q_u32(lo[0], lo[1]));
+            wc[1][0] = vreinterpretq_u8_u32(vzip2q_u32(lo[0], lo[1]));
+            wc[0][1] = vreinterpretq_u8_u32(vzip1q_u32(lo[2], lo[3]));
+            wc[1][1] = vreinterpretq_u8_u32(vzip2q_u32(lo[2], lo[3]));
+            wc[0][2] = vreinterpretq_u8_u32(vzip1q_u32(hi[0], hi[1]));
+            wc[1][2] = vreinterpretq_u8_u32(vzip2q_u32(hi[0], hi[1]));
+            wc[0][3] = vreinterpretq_u8_u32(vzip1q_u32(hi[2], hi[3]));
+            wc[1][3] = vreinterpretq_u8_u32(vzip2q_u32(hi[2], hi[3]));
+            S[0] = (float32x4_t){ (float)sc[0], (float)sc[0], (float)sc[1], (float)sc[1] };
+            S[1] = (float32x4_t){ (float)sc[2], (float)sc[2], (float)sc[3], (float)sc[3] };
         }
 
         for (uint32_t j = 0; j < ntp; j++) {

@@ -51,7 +51,7 @@ typedef struct {
     /* Where a decode step's time goes, in nanoseconds, summed over steps. Only
      * filled in when profile is set, since the clock reads are not free. */
     int profile;
-    uint64_t ns_total, ns_matvec, ns_attention, ns_quantize;
+    uint64_t ns_total, ns_matvec, ns_attention, ns_quantize, ns_output;
     uint64_t steps;
 
     /* Prefill scratch, allocated by state_reserve_batch. Everything is laid

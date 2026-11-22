@@ -46,10 +46,7 @@ static void work(void *ctx, uint32_t b, uint32_t e)
     }
     if (b >= e)
         return;
-    if (j->mode == 1)
-        neon_matvec_sub(j->out, j->w, j->x, b, e);
-    else
-        neon_matvec(j->out, j->w, j->x, b, e);
+    neon_matvec(j->out, j->w, j->x, b, e);
 }
 
 int main(int argc, char **argv)
@@ -63,7 +60,7 @@ int main(int argc, char **argv)
     qact a;
     float *x, *out;
     jit_ctx *jc;
-    const char *names[] = { "neon", "neon-sub", "jit" };
+    const char *names[] = { "neon", "unused", "jit" };
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--rows") && i + 1 < argc) rows = (uint32_t)atoi(argv[++i]);
@@ -141,7 +138,7 @@ int main(int argc, char **argv)
         for (int mode = type == GGML_Q4_0 ? 0 : 0; mode < 3; mode++) {
             double best = 1e30;
 
-            if (mode == 1 && type != GGML_Q4_0)
+            if (mode == 1)
                 continue;
             for (int rep = 0; rep < 9; rep++) {
                 double t0 = now_sec();

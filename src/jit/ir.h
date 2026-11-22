@@ -23,7 +23,8 @@ typedef struct {
     /* Output rows computed together. Each row's weights stream from a different
      * address while the activation block is loaded once and shared, so more
      * rows means fewer activation loads per weight byte and more independent
-     * work in flight, at the cost of vector registers. */
+     * work in flight, at the cost of vector registers. For Q4_0, whose layout
+     * interleaves four rows, this is a multiple of four. */
     uint32_t rows;
 
     /* Blocks per iteration of the generated loop. Must divide the block count
@@ -44,7 +45,7 @@ typedef struct {
 
 typedef void (*kernel_fn)(float *out, const uint8_t *qs, const _Float16 *scale,
                           const int8_t *xq, const float *xscale,
-                          const float *xnsum, long tiles);
+                          const int32_t *xnq, long tiles);
 
 /* Returns 0 if (a, s) can be lowered, else a negative value and a reason in
  * *why. Rejecting at the schedule level keeps the autotuner from having to

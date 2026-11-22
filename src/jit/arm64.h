@@ -173,6 +173,20 @@ static inline insn a64_movi_16b(int vd, unsigned imm8)
 static inline insn a64_sdot(int vd, int vn, int vm)
 { return 0x4E809400u | (unsigned)vm << 16 | (unsigned)vn << 5 | (unsigned)vd; }
 
+/* SDOT vd.4s, vn.16b, vm.4b[idx]: every 32-bit lane of vd accumulates the
+ * 4-way dot of its own four bytes of vn with the SAME four bytes of vm,
+ * selected by idx (0..3). With four rows' weights interleaved in vn, one
+ * instruction advances four rows at once and leaves each row's partial sum in
+ * its own lane, with no horizontal add needed afterwards. */
+static inline insn a64_sdot_elem(int vd, int vn, int vm, unsigned idx)
+{ return 0x4F80E000u | (idx & 1) << 21 | (unsigned)(vm >> 4) << 20
+       | (unsigned)(vm & 15) << 16 | (idx >> 1) << 11
+       | (unsigned)vn << 5 | (unsigned)vd; }
+
+/* DUP vd.4s, vn.s[idx]: broadcast one lane. */
+static inline insn a64_dup_elem(int vd, int vn, unsigned idx)
+{ return 0x4E000400u | ((idx << 3 | 4u) << 16) | (unsigned)vn << 5 | (unsigned)vd; }
+
 /* USDOT vd.4s, vn.16b, vm.16b: as SDOT, but vn holds unsigned bytes. This is
  * what lets Q4_0 nibbles (0..15) be multiplied against signed activations
  * without first subtracting the bias of 8 from every weight; the bias is
@@ -192,6 +206,12 @@ static inline insn a64_fmla_4s(int vd, int vn, int vm)
 /* FMLA vd.4s, vn.4s, vm.s[idx] */
 static inline insn a64_fmla_elem(int vd, int vn, int vm, unsigned idx)
 { return 0x4F801000u | (idx & 1) << 21 | (unsigned)(vm >> 4) << 20
+       | (unsigned)(vm & 15) << 16 | (idx >> 1) << 11
+       | (unsigned)vn << 5 | (unsigned)vd; }
+
+/* FMUL vd.4s, vn.4s, vm.s[idx] */
+static inline insn a64_fmul_elem(int vd, int vn, int vm, unsigned idx)
+{ return 0x4F809000u | (idx & 1) << 21 | (unsigned)(vm >> 4) << 20
        | (unsigned)(vm & 15) << 16 | (idx >> 1) << 11
        | (unsigned)vn << 5 | (unsigned)vd; }
 

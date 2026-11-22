@@ -27,7 +27,7 @@ static void quantize_block(qact *a, uint32_t b, const float *v)
         isum += q;
     }
     a->sum[b] = a->scale[b] * (float)isum;
-    a->nsum[b] = -8.0f * a->sum[b];
+    a->nq[b] = -8 * isum;
 }
 
 void qact_quantize_rmsnorm(qact *a, const float *x, const gguf_tensor *gain,

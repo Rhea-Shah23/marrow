@@ -19,7 +19,7 @@ static int same(const qact *a, const qact *b, uint32_t n)
 {
     return !memcmp(a->q, b->q, n) && !memcmp(a->scale, b->scale, n / QK * sizeof(float))
         && !memcmp(a->sum, b->sum, n / QK * sizeof(float))
-        && !memcmp(a->nsum, b->nsum, n / QK * sizeof(float));
+        && !memcmp(a->nq, b->nq, n / QK * sizeof(int32_t));
 }
 
 int main(void)

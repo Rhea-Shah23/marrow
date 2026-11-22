@@ -4,87 +4,58 @@
 
 #define ROWS 4
 
-/* Four weight rows against one activation vector, Q4_0.
+/* Q4_0 on the four-row interleaved layout.
  *
- * Per block and per row: one 16-byte load of packed nibbles, split into two
- * halves, bias removed, two SDOTs against the matching halves of the
- * activation block, then the int32 lane sums are converted and scaled into a
- * float accumulator. Reducing across lanes is deferred to the end of the row
- * so the inner loop has no horizontal operations. */
-static void q4_rows(float *out, const qmat *w, const qact *x, uint32_t r)
+ * One group is four rows. Per block: the integer accumulator starts at the
+ * bias correction, four 16-byte loads bring in all four rows' packed weights,
+ * each is split into low and high nibbles, and eight SDOT-by-element
+ * instructions fold them against the activation block. Each lane of the
+ * result is one row's block sum, so converting, scaling and accumulating
+ * handles four rows with one instruction apiece. No horizontal reduction
+ * exists anywhere in the loop; the accumulator is the four outputs.
+ *
+ * NG groups are processed together so each activation load feeds NG * 4 rows. */
+#define NG 2
+
+#define STEP(j)                                                                    \
+    {                                                                              \
+        const uint8x16_t v = vld1q_u8(p + 16 * (j));                               \
+        t = vdotq_laneq_s32(t, vreinterpretq_s8_u8(vandq_u8(v, mask)), x0, j);     \
+        t = vdotq_laneq_s32(t, vreinterpretq_s8_u8(vshrq_n_u8(v, 4)), x1, j);      \
+    }
+
+static void q4_groups(float *out, const qmat *w, const qact *x, uint32_t g0, uint32_t ng)
 {
     const uint8x16_t mask = vdupq_n_u8(0x0F);
-    const int8x16_t bias = vdupq_n_s8(8);
-    const uint8_t *q[ROWS];
-    const _Float16 *s[ROWS];
-    float32x4_t acc[ROWS];
+    const uint8_t *q[NG];
+    const __fp16 *s[NG];
+    float32x4_t acc[NG];
 
-    for (uint32_t i = 0; i < ROWS; i++) {
-        q[i] = w->qs + (size_t)(r + i) * w->row_bytes;
-        s[i] = w->scale + (size_t)(r + i) * w->blocks;
+    for (uint32_t i = 0; i < ng; i++) {
+        q[i] = w->qs + (size_t)(g0 + i) * w->blocks * 64;
+        s[i] = (const __fp16 *)w->scale + (size_t)(g0 + i) * w->blocks * 4;
         acc[i] = vdupq_n_f32(0.0f);
     }
 
     for (uint32_t b = 0; b < w->blocks; b++) {
         const int8x16_t x0 = vld1q_s8(x->q + (size_t)b * QK);
         const int8x16_t x1 = vld1q_s8(x->q + (size_t)b * QK + 16);
+        const int32x4_t bias = vdupq_n_s32(x->nq[b]);
         const float dx = x->scale[b];
 
-        for (uint32_t i = 0; i < ROWS; i++) {
-            const uint8x16_t p = vld1q_u8(q[i] + (size_t)b * 16);
-            const int8x16_t lo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(p, mask)), bias);
-            const int8x16_t hi = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(p, 4)), bias);
-            int32x4_t t = vdotq_s32(vdupq_n_s32(0), lo, x0);
+        for (uint32_t i = 0; i < ng; i++) {
+            const uint8_t *p = q[i] + (size_t)b * 64;
+            int32x4_t t = bias;
 
-            t = vdotq_s32(t, hi, x1);
-            acc[i] = vfmaq_n_f32(acc[i], vcvtq_f32_s32(t), (float)s[i][b] * dx);
+            STEP(0) STEP(1) STEP(2) STEP(3)
+            acc[i] = vfmaq_f32(acc[i], vcvtq_f32_s32(t),
+                               vmulq_n_f32(vcvt_f32_f16(vld1_f16(s[i] + 4 * b)), dx));
         }
     }
-
-    for (uint32_t i = 0; i < ROWS; i++)
-        out[r + i] = vaddvq_f32(acc[i]);
+    for (uint32_t i = 0; i < ng; i++)
+        vst1q_f32(out + 4 * (g0 + i), acc[i]);
 }
-
-/* The same kernel with the bias handled the other way. USDOT multiplies the
- * raw unsigned nibbles by the signed activations directly, which drops two
- * vector subtracts per block per row. The bias of 8 then contributes
- * -8 * sum(x) * scale to every block, folded in with one multiply-add per
- * block from a precomputed array. This is what a careful person writes once
- * they know the instruction exists, so it is the baseline; the subtract form
- * above is kept to measure what the instruction is worth. */
-static void q4_rows_usdot(float *out, const qmat *w, const qact *x, uint32_t r)
-{
-    const uint8x16_t mask = vdupq_n_u8(0x0F);
-    const uint8_t *q[ROWS];
-    const _Float16 *s[ROWS];
-    float32x4_t acc[ROWS];
-    float bias[ROWS] = {0};
-
-    for (uint32_t i = 0; i < ROWS; i++) {
-        q[i] = w->qs + (size_t)(r + i) * w->row_bytes;
-        s[i] = w->scale + (size_t)(r + i) * w->blocks;
-        acc[i] = vdupq_n_f32(0.0f);
-    }
-
-    for (uint32_t b = 0; b < w->blocks; b++) {
-        const int8x16_t x0 = vld1q_s8(x->q + (size_t)b * QK);
-        const int8x16_t x1 = vld1q_s8(x->q + (size_t)b * QK + 16);
-        const float dx = x->scale[b], nx = x->nsum[b];
-
-        for (uint32_t i = 0; i < ROWS; i++) {
-            const uint8x16_t p = vld1q_u8(q[i] + (size_t)b * 16);
-            const float d = (float)s[i][b];
-            int32x4_t t = vusdotq_s32(vdupq_n_s32(0), vandq_u8(p, mask), x0);
-
-            t = vusdotq_s32(t, vshrq_n_u8(p, 4), x1);
-            acc[i] = vfmaq_n_f32(acc[i], vcvtq_f32_s32(t), d * dx);
-            bias[i] += d * nx;
-        }
-    }
-
-    for (uint32_t i = 0; i < ROWS; i++)
-        out[r + i] = vaddvq_f32(acc[i]) + bias[i];
-}
+#undef STEP
 
 static void q8_rows(float *out, const qmat *w, const qact *x, uint32_t r)
 {
@@ -189,8 +160,8 @@ static float q6k_row(const block_q6_k *blk, uint32_t n, const qact *x)
     return vaddvq_f32(acc);
 }
 
-static void matvec_impl(float *out, const qmat *w, const qact *x,
-                        uint32_t r0, uint32_t r1, int usdot)
+void neon_matvec(float *out, const qmat *w, const qact *x,
+                 uint32_t r0, uint32_t r1)
 {
     uint32_t r = r0;
 
@@ -200,10 +171,21 @@ static void matvec_impl(float *out, const qmat *w, const qact *x,
                              w->blocks, x);
         return;
     }
+    if (w->type == GGML_Q4_0) {
+        /* Slices must start on a group of four rows; every caller's does. */
+        uint32_t g = r / 4, ge = r1 / 4;
+
+        for (; g + NG <= ge; g += NG)
+            q4_groups(out, w, x, g, NG);
+        if (g < ge)
+            q4_groups(out, w, x, g, ge - g);
+        r = ge * 4;
+        if (r < r1)
+            qref_matvec(out, w, x, r, r1);
+        return;
+    }
     for (; r + ROWS <= r1; r += ROWS) {
-        if (w->type == GGML_Q4_0)
-            (usdot ? q4_rows_usdot : q4_rows)(out, w, x, r);
-        else if (w->type == GGML_Q4_1)
+        if (w->type == GGML_Q4_1)
             q4_1_rows(out, w, x, r);
         else
             q8_rows(out, w, x, r);
@@ -212,18 +194,6 @@ static void matvec_impl(float *out, const qmat *w, const qact *x,
      * of four, so this is a correctness backstop, not a code path. */
     if (r < r1)
         qref_matvec(out, w, x, r, r1);
-}
-
-void neon_matvec(float *out, const qmat *w, const qact *x,
-                 uint32_t r0, uint32_t r1)
-{
-    matvec_impl(out, w, x, r0, r1, 1);
-}
-
-void neon_matvec_sub(float *out, const qmat *w, const qact *x,
-                     uint32_t r0, uint32_t r1)
-{
-    matvec_impl(out, w, x, r0, r1, 0);
 }
 
 /* fp16 weights against a float vector. Four accumulators over 16 weights per

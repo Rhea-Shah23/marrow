@@ -15,7 +15,7 @@ struct jit_ctx {
     jit_kernel scratch;
 };
 
-const ksched jit_default_sched = { .rows = 4, .unroll = 8, .temps = 2, .prefetch = 0 };
+const ksched jit_default_sched = { .rows = 8, .unroll = 8, .temps = 2, .prefetch = 0 };
 
 jit_ctx *jit_create(void)
 {
@@ -99,6 +99,6 @@ void jit_matvec(const jit_kernel *k, float *out, const qmat *w, const qact *x,
     if (r1 < r0 + k->sched.rows)
         return;
     k->fn(out + r0, w->qs + (size_t)r0 * w->blocks * data,
-          w->scale + (size_t)r0 * w->blocks, x->q, x->scale, x->nsum,
+          w->scale + (size_t)r0 * w->blocks, x->q, x->scale, x->nq,
           (long)((r1 - r0) / k->sched.rows));
 }

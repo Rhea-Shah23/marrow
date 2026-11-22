@@ -36,6 +36,16 @@ typedef struct {
  * a row's data is one contiguous run. Same bytes, same arithmetic, different
  * address pattern.
  *
+ * Q4_0 goes one step further and interleaves four rows. For each group of four
+ * rows and each block, 64 bytes: four 16-byte vectors, where vector j holds,
+ * for rows 0..3 in turn, the four source bytes 4j..4j+3 of that row's block.
+ * Unpacking a vector's low nibbles gives weights 4j..4j+3 of all four rows
+ * side by side, which is exactly the shape SDOT-by-element wants: one
+ * instruction multiplies those into four rows' accumulator lanes against the
+ * same four activation bytes. Scales are likewise grouped, four f16 per
+ * (group, block). Row r's data starts at r * row_bytes either way, so slicing
+ * by rows still works as long as slices begin on a multiple of four.
+ *
  * Q6_K is the exception: it is left in the file, because its 210-byte
  * super-block is already dense and widening it to int8 would add a quarter
  * to the traffic of the largest tensor in the model. */
@@ -49,16 +59,17 @@ typedef struct {
     _Float16 *scale;        /* rows * blocks; NULL for Q6_K */
     _Float16 *min;          /* Q4_1 only */
     int owned;              /* qs was allocated here, not borrowed */
+    int interleave;         /* 4 for the four-row Q4_0 layout, else 0 */
 } qmat;
 
 /* An activation vector in Q8_0: int8 values and one float scale per block.
  *
  * The scale is rounded through fp16 before use, as llama.cpp does, so that
  * both engines multiply by the same number and perplexities are comparable.
- * sum holds scale * sum(q) per block, which Q4_1's minimum term needs. nsum is
- * -8 times that: Q4_0 weights are stored biased by 8, and a kernel that
- * multiplies the raw unsigned nibbles can remove the bias afterwards with one
- * multiply-add per block instead of subtracting 8 from every weight.
+ * sum holds scale * sum(q) per block, which Q4_1's minimum term needs. nq is
+ * -8 * sum(q) as an integer: Q4_0 weights are stored biased by 8, so the dot
+ * of the raw nibbles with the activation overshoots by 8 * sum(x). Starting
+ * the integer accumulator at nq instead of zero removes the bias for free.
  *
  * qk and kscale are the same vector quantized again with 256-wide blocks and
  * an unrounded float scale. That is the activation format Q6_K pairs with. */
@@ -66,7 +77,7 @@ typedef struct {
     int8_t *q;
     float  *scale;
     float  *sum;
-    float  *nsum;           /* -8 * sum, the Q4_0 bias correction */
+    int32_t *nq;            /* -8 * sum(q) per block, the Q4_0 bias correction */
     int8_t *qk;
     float  *kscale;
     uint32_t n;

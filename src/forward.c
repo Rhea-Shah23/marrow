@@ -291,7 +291,7 @@ const float *forward(state *s, uint32_t token, uint32_t pos)
             /* One head is microseconds of work at short context, less than
              * the cost of waking the pool. Past a few hundred positions it
              * is worth splitting across heads. */
-            pool_for(pos >= 256 ? s->pool : NULL, m->n_heads, 1, 1, attn_heads, &aj);
+            pool_for(pos >= 64 ? s->pool : NULL, m->n_heads, 1, 1, attn_heads, &aj);
             if (s->profile)
                 s->ns_attention += clock_ns() - ta;
         }
@@ -326,7 +326,13 @@ const float *forward(state *s, uint32_t token, uint32_t pos)
     prepare(s, s->x, d);
     if (m->output_k)
         qact_quantize_k(&s->xq, s->x, d);
-    mv(s, s->logits, &m->output_mat, s->x, d, m->vocab);
+    {
+        uint64_t to = s->profile ? clock_ns() : 0;
+
+        mv(s, s->logits, &m->output_mat, s->x, d, m->vocab);
+        if (s->profile)
+            s->ns_output += clock_ns() - to;
+    }
     if (s->profile) {
         s->ns_total += clock_ns() - t_start;
         s->steps++;

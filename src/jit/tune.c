@@ -15,13 +15,17 @@ static double now_sec(void)
 
 size_t tune_enumerate(const kalgo *a, ksched *out, size_t cap)
 {
-    static const uint32_t rows[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    static const uint32_t rows_q8[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    static const uint32_t rows_q4[] = { 4, 8, 12, 16 };
+    const uint32_t *rows = a->type == GGML_Q4_0 ? rows_q4 : rows_q8;
+    const size_t n_rows = a->type == GGML_Q4_0 ? sizeof rows_q4 / sizeof *rows_q4
+                                                : sizeof rows_q8 / sizeof *rows_q8;
     static const uint32_t unroll[] = { 4, 8, 12, 16, 32, 64, 128, 256 };
     static const uint32_t temps[] = { 1, 2, 3, 4 };
     static const uint32_t prefetch[] = { 0, 256, 512, 1024, 2048, 4096 };
     size_t n = 0;
 
-    for (size_t r = 0; r < sizeof rows / sizeof *rows; r++)
+    for (size_t r = 0; r < n_rows; r++)
     for (size_t u = 0; u < sizeof unroll / sizeof *unroll; u++)
     for (size_t t = 0; t < sizeof temps / sizeof *temps; t++)
     for (size_t p = 0; p < sizeof prefetch / sizeof *prefetch; p++) {
@@ -193,7 +197,7 @@ int tune_cache_get(const kalgo *a, uint32_t threads, ksched *out)
     if (cache_path(path, sizeof path, 0) != 0 || !(fp = fopen(path, "r")))
         return -1;
     while (fgets(line, sizeof line, fp)) {
-        if (sscanf(line, "v1 %127s %u %u %u %u %u %u %u", c, &th, &ty, &bl,
+        if (sscanf(line, "v2 %127s %u %u %u %u %u %u %u", c, &th, &ty, &bl,
                    &r, &u, &t, &p) == 8
             && !strcmp(c, chip()) && th == threads && ty == a->type
             && bl == a->blocks) {
@@ -212,7 +216,7 @@ void tune_cache_put(const kalgo *a, uint32_t threads, const ksched *s, double gb
 
     if (cache_path(path, sizeof path, 1) != 0 || !(fp = fopen(path, "a")))
         return;
-    fprintf(fp, "v1 %s %u %u %u %u %u %u %u %.2f\n", chip(), threads, a->type,
+    fprintf(fp, "v2 %s %u %u %u %u %u %u %u %.2f\n", chip(), threads, a->type,
             a->blocks, s->rows, s->unroll, s->temps, s->prefetch, gbps);
     fclose(fp);
 }

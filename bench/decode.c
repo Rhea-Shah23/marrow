@@ -195,6 +195,8 @@ int main(int argc, char **argv)
                 printf("\nwhere a decode step goes\n");
                 printf("  matvec         %5.1f %%  (%.2f ms)\n", 100.0 * (double)st.ns_matvec / tot,
                        (double)st.ns_matvec / (double)st.steps / 1e6);
+                printf("    of which the vocabulary projection %.2f ms\n",
+                       (double)st.ns_output / (double)st.steps / 1e6);
                 printf("  quantize x     %5.1f %%\n", 100.0 * (double)st.ns_quantize / tot);
                 printf("  attention      %5.1f %%\n", 100.0 * (double)st.ns_attention / tot);
                 printf("  everything else%5.1f %%  (norms, rope, silu, residuals)\n",

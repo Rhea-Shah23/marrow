@@ -115,7 +115,8 @@ done:
 int main(void)
 {
     jit_ctx *j = jit_create();
-    static const uint32_t row_opts[] = { 1, 2, 3, 4, 6, 8 };
+    static const uint32_t row_opts_q8[] = { 1, 2, 3, 4, 6, 8 };
+    static const uint32_t row_opts_q4[] = { 4, 8, 12, 16 };
     static const uint32_t unroll_opts[] = { 4, 8, 16, 32 };
 
     if (!j)
@@ -124,7 +125,11 @@ int main(void)
     for (int fmt = 0; fmt < 2; fmt++) {
         uint32_t type = fmt ? GGML_Q8_0 : GGML_Q4_0;
 
-        for (size_t r = 0; r < sizeof row_opts / sizeof *row_opts; r++)
+        const uint32_t *row_opts = fmt ? row_opts_q8 : row_opts_q4;
+        const size_t n_rows = fmt ? sizeof row_opts_q8 / sizeof *row_opts_q8
+                                  : sizeof row_opts_q4 / sizeof *row_opts_q4;
+
+        for (size_t r = 0; r < n_rows; r++)
             for (size_t u = 0; u < sizeof unroll_opts / sizeof *unroll_opts; u++)
                 for (uint32_t t = 1; t <= 3; t++) {
                     ksched s = { row_opts[r], unroll_opts[u], t, (t == 3) ? 512 : 0 };
@@ -165,7 +170,7 @@ int main(void)
             size_t n = tune_enumerate(&algo, all, 4096);
 
             for (size_t i = 0; i < n; i++)
-                run(j, shapes[k].type, 840, shapes[k].cols, &all[i]);
+                run(j, shapes[k].type, 1680, shapes[k].cols, &all[i]);
         }
     }
 

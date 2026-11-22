@@ -172,12 +172,12 @@ static void test_format(uint32_t type, uint32_t rows, uint32_t cols)
 
 int main(void)
 {
-    /* Row counts that are not multiples of four exercise the tail path. */
+    /* Q6_K row counts that are not multiples of anything exercise its row loop. */
     test_format(GGML_Q8_0, 64, 512);
     test_format(GGML_Q4_0, 64, 512);
     test_format(GGML_Q4_1, 64, 512);
     test_format(GGML_Q6_K, 64, 512);
-    test_format(GGML_Q4_0, 70, 8192);
+    test_format(GGML_Q4_0, 72, 8192);
     test_format(GGML_Q6_K, 33, 2048);
     return failures != 0;
 }
