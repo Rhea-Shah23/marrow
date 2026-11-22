@@ -9,6 +9,7 @@
  */
 
 #include "jit/jit.h"
+#include "jit/tune.h"
 #include "kernels_neon.h"
 
 #include <math.h>
@@ -82,6 +83,12 @@ static void run(jit_ctx *j, uint32_t type, uint32_t rows, uint32_t cols,
         failures++;
     } else {
         jit_matvec(k, got, &w, &a, 0, rows);
+        /* Asked for less than one tile the kernel must do nothing. A range
+         * shorter than a tile is what the last piece of a dynamically
+         * scheduled matrix looks like, and the generated loop would
+         * otherwise run off the end of the weights. */
+        jit_matvec(k, got, &w, &a, rows, rows);
+        jit_matvec(k, got, &w, &a, rows - 1, rows);
         for (uint32_t r = 0; r < rows; r++)
             if (fabs(ref[r]) > peak)
                 peak = fabs(ref[r]);
@@ -141,6 +148,24 @@ int main(void)
             ksched s = { 8, 32, 1, 0 };
 
             run(j, type, 64, 8192, &s);
+        }
+    }
+
+    /* Everything the autotuner can ask for, not just a hand-picked grid. 840
+     * rows is the least common multiple of every tile height, so each
+     * schedule covers the matrix in whole tiles. */
+    {
+        static ksched all[4096];
+        static const struct { uint32_t type, cols; } shapes[] = {
+            { GGML_Q4_0, 2048 }, { GGML_Q4_0, 8192 }, { GGML_Q8_0, 2048 },
+        };
+
+        for (size_t k = 0; k < sizeof shapes / sizeof *shapes; k++) {
+            kalgo algo = { shapes[k].type, shapes[k].cols / QK };
+            size_t n = tune_enumerate(&algo, all, 4096);
+
+            for (size_t i = 0; i < n; i++)
+                run(j, shapes[k].type, 840, shapes[k].cols, &all[i]);
         }
     }
 

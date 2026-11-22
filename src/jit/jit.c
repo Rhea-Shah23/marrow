@@ -75,6 +75,15 @@ const jit_kernel *jit_get(jit_ctx *j, const kalgo *a, const ksched *s)
     return &j->kernels[j->n++];
 }
 
+const jit_kernel *jit_retune(jit_ctx *j, const kalgo *a, const ksched *s)
+{
+    for (int i = 0; i < j->n; i++)
+        if (j->kernels[i].algo.type == a->type
+            && j->kernels[i].algo.blocks == a->blocks)
+            return build(&j->code, &j->kernels[i], a, s, 0);
+    return NULL;
+}
+
 const jit_kernel *jit_trial(jit_ctx *j, const kalgo *a, const ksched *s)
 {
     return build(&j->trial, &j->scratch, a, s, 1);
@@ -85,6 +94,10 @@ void jit_matvec(const jit_kernel *k, float *out, const qmat *w, const qact *x,
 {
     uint32_t data = w->type == GGML_Q4_0 ? 16 : 32;
 
+    /* The generated loop is a do-while: asked for zero tiles it would count
+     * down from zero and run off the end of the matrix. */
+    if (r1 < r0 + k->sched.rows)
+        return;
     k->fn(out + r0, w->qs + (size_t)r0 * w->blocks * data,
           w->scale + (size_t)r0 * w->blocks, x->q, x->scale, x->nsum,
           (long)((r1 - r0) / k->sched.rows));

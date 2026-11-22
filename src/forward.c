@@ -1,4 +1,5 @@
 #include "forward.h"
+#include "autotune.h"
 #include "kernels.h"
 #include "kernels_neon.h"
 
@@ -17,6 +18,7 @@ int state_init(state *s, const model *m, uint32_t max_seq)
     memset(s, 0, sizeof *s);
     s->m = m;
     s->pool = pool_from_env(&s->dynamic);
+    model_autotune((model *)m, s->pool, s->dynamic, getenv("MARROW_VERBOSE") != NULL);
     {
         uint32_t widest = d > q_dim ? d : q_dim;
 

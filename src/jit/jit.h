@@ -26,6 +26,10 @@ void jit_destroy(jit_ctx *j);
  * NULL if the format is not one the generator handles. */
 const jit_kernel *jit_get(jit_ctx *j, const kalgo *a, const ksched *s);
 
+/* Replaces the kernel registered for this algorithm with one generated from
+ * a new schedule. Existing pointers to it stay valid and see the new code. */
+const jit_kernel *jit_retune(jit_ctx *j, const kalgo *a, const ksched *s);
+
 /* Generates a kernel without registering it, for the autotuner. The result
  * stays valid until the next call to jit_trial on the same context. */
 const jit_kernel *jit_trial(jit_ctx *j, const kalgo *a, const ksched *s);

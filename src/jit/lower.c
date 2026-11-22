@@ -69,6 +69,17 @@ static void mov_imm(cbuf *c, int x, uint32_t v)
         emit(c, a64_movk(x, v >> 16, 1));
 }
 
+/* x += v, for any v: ADD takes only a 12-bit immediate. Uses x15. */
+static void add_big(cbuf *c, int x, uint32_t v)
+{
+    if (v <= 4095) {
+        emit(c, a64_add_imm(x, x, v));
+    } else {
+        mov_imm(c, 15, v);
+        emit(c, a64_add_reg(x, x, 15));
+    }
+}
+
 int ksched_check(const kalgo *a, const ksched *s, const char **why)
 {
     int need;
@@ -223,11 +234,11 @@ long kernel_lower(cbuf *c, const kalgo *a, const ksched *s)
     }
 
     if (iters > 1) {
-        emit(c, a64_add_imm(7, 7, s->unroll * 32));
-        emit(c, a64_add_imm(8, 8, s->unroll * 4));
-        emit(c, a64_add_imm(9, 9, s->unroll * 4));
-        emit(c, a64_add_imm(11, 11, s->unroll * data));
-        emit(c, a64_add_imm(12, 12, s->unroll * 2));
+        add_big(c, 7, s->unroll * 32);
+        add_big(c, 8, s->unroll * 4);
+        add_big(c, 9, s->unroll * 4);
+        add_big(c, 11, s->unroll * data);
+        add_big(c, 12, s->unroll * 2);
         emit(c, a64_subs_imm(10, 10, 1));
         cbuf_patch(c, emit(c, a64_b_cond(A64_NE, 0)), loop_top);
     }
@@ -238,7 +249,7 @@ long kernel_lower(cbuf *c, const kalgo *a, const ksched *s)
         emit(c, a64_faddp_s(acc[i], acc[i]));
         emit(c, a64_str_s(acc[i], 0, i * 4));
     }
-    emit(c, a64_add_imm(0, 0, R * 4));
+    add_big(c, 0, R * 4);
     /* Tile strides can exceed the 12-bit immediate, so build them in a
      * register: x13 = rows * row_bytes, x14 = rows * row_scale_bytes. */
     mov_imm(c, 13, R * row_bytes);

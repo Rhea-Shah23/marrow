@@ -47,6 +47,7 @@ void cbuf_end(cbuf *c)
 {
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(c->base, c->n * sizeof(insn));
+    __asm__ volatile("isb" ::: "memory");
 }
 
 size_t emit(cbuf *c, insn w)

@@ -89,6 +89,13 @@ static void *worker(void *arg)
             }
         }
         seen = g;
+        /* Code may have been regenerated since this thread last ran. The
+         * writer invalidated the instruction cache, but a core that already
+         * fetched or speculated down the old instructions only discards them
+         * at a context synchronization event, and an atomic load is not one.
+         * Without this ISB a worker can execute the previous kernel's
+         * instructions from the same address. */
+        __asm__ volatile("isb" ::: "memory");
         run_share(p, id);
         atomic_fetch_sub_explicit(&p->pending, 1, memory_order_release);
     }
