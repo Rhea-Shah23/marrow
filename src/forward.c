@@ -1,4 +1,5 @@
 #include "forward.h"
+#include "attention.h"
 #include "autotune.h"
 #include "kernels.h"
 #include "kernels_neon.h"
@@ -74,6 +75,9 @@ void state_free(state *s)
     free(s->att); free(s->logits);
     free(s->k_cache); free(s->v_cache); free(s->inv_freq);
     qact_free(&s->xq);
+    free(s->bx); free(s->bxb); free(s->bq); free(s->bao);
+    free(s->bh1); free(s->bh2);
+    qbatch_free(&s->qb_d); qbatch_free(&s->qb_q); qbatch_free(&s->qb_h);
     pool_destroy(s->pool);
     memset(s, 0, sizeof *s);
 }
@@ -122,6 +126,32 @@ static void mv(state *s, float *out, const matrix *w, const float *x,
                  mv_range, &job);
 }
 
+typedef struct {
+    state *s;
+    const float *k_layer, *v_layer;
+    uint32_t pos;
+    float scale;
+} attn_job;
+
+static void attn_heads(void *ctx, uint32_t h0, uint32_t h1)
+{
+    const attn_job *a = ctx;
+    const model *m = a->s->m;
+    const uint32_t hd = m->head_dim, kv_dim = m->n_kv_heads * hd;
+
+    for (uint32_t h = h0; h < h1; h++) {
+        /* Grouped-query attention: consecutive query heads share one
+         * key/value head, so head h reads group h / gqa_ratio. Causal
+         * masking is implicit: positions after pos have not been written to
+         * the cache and are never scored. */
+        const uint32_t kvh = h / m->gqa_ratio;
+
+        attention_head(a->s->xb2 + (size_t)h * hd, a->s->q + (size_t)h * hd,
+                       a->k_layer + (size_t)kvh * hd, a->v_layer + (size_t)kvh * hd,
+                       kv_dim, hd, a->pos + 1, a->scale);
+    }
+}
+
 const float *forward(state *s, uint32_t token, uint32_t pos)
 {
     const model *m = s->m;
@@ -154,36 +184,13 @@ const float *forward(state *s, uint32_t token, uint32_t pos)
         ref_rope(s->q, m->n_heads, hd, pos, s->inv_freq);
         ref_rope(k, m->n_kv_heads, hd, pos, s->inv_freq);
 
-        for (uint32_t h = 0; h < m->n_heads; h++) {
-            const float *qh = s->q + (size_t)h * hd;
-            float *att = s->att + (size_t)h * s->max_seq;
-            float *out = s->xb2 + (size_t)h * hd;
+        {
+            attn_job aj = { s, k_layer, v_layer, pos, scale };
 
-            /* Grouped-query attention: consecutive query heads share one
-             * key/value head, so head h reads group h / gqa_ratio. */
-            const uint32_t kvh = h / m->gqa_ratio;
-
-            for (uint32_t t = 0; t <= pos; t++) {
-                const float *kt = k_layer + (size_t)t * kv_dim + (size_t)kvh * hd;
-                float dot = 0.0f;
-
-                for (uint32_t i = 0; i < hd; i++)
-                    dot += qh[i] * kt[i];
-                att[t] = dot * scale;
-            }
-
-            /* Causal masking is implicit: positions after pos have not been
-             * written to the cache and are never scored. */
-            ref_softmax(att, pos + 1);
-
-            memset(out, 0, hd * sizeof *out);
-            for (uint32_t t = 0; t <= pos; t++) {
-                const float *vt = v_layer + (size_t)t * kv_dim + (size_t)kvh * hd;
-                float a = att[t];
-
-                for (uint32_t i = 0; i < hd; i++)
-                    out[i] += a * vt[i];
-            }
+            /* One head is microseconds of work at short context, less than
+             * the cost of waking the pool. Past a few hundred positions it
+             * is worth splitting across heads. */
+            pool_for(pos >= 256 ? s->pool : NULL, m->n_heads, 1, 1, attn_heads, &aj);
         }
 
         prepare(s, s->xb2, q_dim);
@@ -207,5 +214,207 @@ const float *forward(state *s, uint32_t token, uint32_t pos)
     if (m->output_k)
         qact_quantize_k(&s->xq, s->x, d);
     mv(s, s->logits, &m->output_mat, s->x, d, m->vocab);
+    return s->logits;
+}
+
+/* ---- prefill ------------------------------------------------------------ */
+
+int state_reserve_batch(state *s, uint32_t n)
+{
+    const model *m = s->m;
+    const uint32_t d = m->d_model, q_dim = m->n_heads * m->head_dim;
+
+    if (n <= s->max_batch)
+        return 0;
+
+    free(s->bx); free(s->bxb); free(s->bq); free(s->bao);
+    free(s->bh1); free(s->bh2);
+    qbatch_free(&s->qb_d); qbatch_free(&s->qb_q); qbatch_free(&s->qb_h);
+
+    s->bx  = malloc((size_t)n * d * sizeof *s->bx);
+    s->bxb = malloc((size_t)n * d * sizeof *s->bxb);
+    s->bq  = malloc((size_t)n * q_dim * sizeof *s->bq);
+    s->bao = malloc((size_t)n * q_dim * sizeof *s->bao);
+    s->bh1 = malloc((size_t)n * m->ffn_hidden * sizeof *s->bh1);
+    s->bh2 = malloc((size_t)n * m->ffn_hidden * sizeof *s->bh2);
+    s->max_batch = 0;
+    if (!s->bx || !s->bxb || !s->bq || !s->bao || !s->bh1 || !s->bh2
+        || qbatch_init(&s->qb_d, n, d) != 0 || qbatch_init(&s->qb_q, n, q_dim) != 0
+        || qbatch_init(&s->qb_h, n, m->ffn_hidden) != 0) {
+        fprintf(stderr, "state: out of memory for a %u-token batch\n", n);
+        return -1;
+    }
+    s->max_batch = n;
+    return 0;
+}
+
+/* Per-token work that is cheap next to the matrix products but still worth
+ * spreading across the pool. Each wraps a loop over a token range. */
+typedef struct {
+    state *s;
+    const layer *ly;
+    uint32_t pos0, n;
+    float *k_layer, *v_layer;
+    float scale;
+} pf_job;
+
+static void pf_norm_attn(void *ctx, uint32_t t0, uint32_t t1)
+{
+    const pf_job *j = ctx;
+    const model *m = j->s->m;
+
+    for (uint32_t t = t0; t < t1; t++)
+        ref_rmsnorm(j->s->bxb + (size_t)t * m->d_model,
+                    j->s->bx + (size_t)t * m->d_model, j->ly->attn_norm,
+                    m->d_model, m->rms_eps);
+}
+
+static void pf_norm_ffn(void *ctx, uint32_t t0, uint32_t t1)
+{
+    const pf_job *j = ctx;
+    const model *m = j->s->m;
+
+    for (uint32_t t = t0; t < t1; t++)
+        ref_rmsnorm(j->s->bxb + (size_t)t * m->d_model,
+                    j->s->bx + (size_t)t * m->d_model, j->ly->ffn_norm,
+                    m->d_model, m->rms_eps);
+}
+
+static void pf_rope(void *ctx, uint32_t t0, uint32_t t1)
+{
+    const pf_job *j = ctx;
+    const model *m = j->s->m;
+    const uint32_t q_dim = m->n_heads * m->head_dim, kv_dim = m->n_kv_heads * m->head_dim;
+
+    for (uint32_t t = t0; t < t1; t++) {
+        ref_rope(j->s->bq + (size_t)t * q_dim, m->n_heads, m->head_dim,
+                 j->pos0 + t, j->s->inv_freq);
+        ref_rope(j->k_layer + (size_t)(j->pos0 + t) * kv_dim, m->n_kv_heads,
+                 m->head_dim, j->pos0 + t, j->s->inv_freq);
+    }
+}
+
+static void pf_attn(void *ctx, uint32_t t0, uint32_t t1)
+{
+    const pf_job *j = ctx;
+    const model *m = j->s->m;
+    const uint32_t hd = m->head_dim, q_dim = m->n_heads * hd, kv_dim = m->n_kv_heads * hd;
+
+    for (uint32_t t = t0; t < t1; t++)
+        for (uint32_t h = 0; h < m->n_heads; h++) {
+            uint32_t kvh = h / m->gqa_ratio;
+
+            attention_head(j->s->bao + (size_t)t * q_dim + (size_t)h * hd,
+                           j->s->bq + (size_t)t * q_dim + (size_t)h * hd,
+                           j->k_layer + (size_t)kvh * hd, j->v_layer + (size_t)kvh * hd,
+                           kv_dim, hd, j->pos0 + t + 1, j->scale);
+        }
+}
+
+static void pf_silu(void *ctx, uint32_t t0, uint32_t t1)
+{
+    const pf_job *j = ctx;
+    const uint32_t f = j->s->m->ffn_hidden;
+
+    for (uint32_t t = t0; t < t1; t++)
+        ref_silu_mul(j->s->bh1 + (size_t)t * f, j->s->bh1 + (size_t)t * f,
+                     j->s->bh2 + (size_t)t * f, f);
+}
+
+static void pf_add(void *ctx, uint32_t t0, uint32_t t1)
+{
+    const pf_job *j = ctx;
+    const uint32_t d = j->s->m->d_model;
+    const float *src = j->s->bxb;               /* the projection's output */
+
+    for (uint32_t t = t0; t < t1; t++)
+        for (uint32_t i = 0; i < d; i++)
+            j->s->bx[(size_t)t * d + i] += src[(size_t)t * d + i];
+}
+
+/* out[t][r] = w . in[t] for every token. The SMMLA kernel handles Q4_0 and
+ * Q8_0; everything else (Q4_1, Q6_K, float weights) goes token by token
+ * through the matvec path, which is correct and slower. */
+static void project(state *s, float *out, uint32_t stride, const matrix *w,
+                    const float *in, uint32_t n_in, uint32_t n_out,
+                    qbatch *qb, uint32_t n)
+{
+    if (w->quant && !s->ref_kernels
+        && (w->q.type == GGML_Q4_0 || w->q.type == GGML_Q8_0)) {
+        gemm(s->pool, out, stride, &w->q, qb);
+        return;
+    }
+    for (uint32_t t = 0; t < n; t++) {
+        prepare(s, in + (size_t)t * n_in, n_in);
+        mv(s, out + (size_t)t * stride, w, in + (size_t)t * n_in, n_in, n_out);
+    }
+}
+
+const float *forward_prefill(state *s, const uint32_t *tokens, uint32_t n,
+                             uint32_t pos0, uint32_t score_from,
+                             logits_fn cb, void *ctx)
+{
+    const model *m = s->m;
+    const uint32_t d = m->d_model, hd = m->head_dim;
+    const uint32_t q_dim = m->n_heads * hd, kv_dim = m->n_kv_heads * hd;
+    const uint32_t f = m->ffn_hidden;
+    const int fast = m->quantized && !s->ref_kernels;
+
+    if (n == 0 || pos0 + n > s->max_seq || state_reserve_batch(s, n) != 0)
+        return NULL;
+
+    for (uint32_t t = 0; t < n; t++)
+        ref_row(s->bx + (size_t)t * d, m->token_embd, tokens[t], d);
+
+    for (uint32_t l = 0; l < m->n_layers; l++) {
+        const layer *ly = &m->layers[l];
+        pf_job j = { s, ly, pos0, n,
+                     s->k_cache + (size_t)l * s->max_seq * kv_dim,
+                     s->v_cache + (size_t)l * s->max_seq * kv_dim,
+                     1.0f / sqrtf((float)hd) };
+        float *k_out = j.k_layer + (size_t)pos0 * kv_dim;
+        float *v_out = j.v_layer + (size_t)pos0 * kv_dim;
+
+        pool_for(s->pool, n, 1, 0, pf_norm_attn, &j);
+        if (fast)
+            qbatch_quantize(&s->qb_d, s->pool, s->bxb, n);
+        project(s, s->bq, q_dim, &ly->attn_q, s->bxb, d, q_dim, &s->qb_d, n);
+        project(s, k_out, kv_dim, &ly->attn_k, s->bxb, d, kv_dim, &s->qb_d, n);
+        project(s, v_out, kv_dim, &ly->attn_v, s->bxb, d, kv_dim, &s->qb_d, n);
+
+        pool_for(s->pool, n, 1, 0, pf_rope, &j);
+        /* Later tokens attend over more keys, so work per token grows
+         * linearly; dynamic scheduling keeps the threads level. */
+        pool_for(s->pool, n, 1, 1, pf_attn, &j);
+
+        if (fast)
+            qbatch_quantize(&s->qb_q, s->pool, s->bao, n);
+        project(s, s->bxb, d, &ly->attn_out, s->bao, q_dim, d, &s->qb_q, n);
+        pool_for(s->pool, n, 1, 0, pf_add, &j);
+
+        pool_for(s->pool, n, 1, 0, pf_norm_ffn, &j);
+        if (fast)
+            qbatch_quantize(&s->qb_d, s->pool, s->bxb, n);
+        project(s, s->bh1, f, &ly->ffn_gate, s->bxb, d, f, &s->qb_d, n);
+        project(s, s->bh2, f, &ly->ffn_up, s->bxb, d, f, &s->qb_d, n);
+        pool_for(s->pool, n, 1, 0, pf_silu, &j);
+        if (fast)
+            qbatch_quantize(&s->qb_h, s->pool, s->bh1, n);
+        project(s, s->bxb, d, &ly->ffn_down, s->bh1, f, d, &s->qb_h, n);
+        pool_for(s->pool, n, 1, 0, pf_add, &j);
+    }
+
+    /* Logits only where they are wanted: the vocabulary projection is the
+     * single largest matrix, and doing it for positions nobody reads would
+     * double the cost of a short prefill. */
+    for (uint32_t t = cb && score_from < n ? score_from : n - 1; t < n; t++) {
+        ref_rmsnorm(s->x, s->bx + (size_t)t * d, m->output_norm, d, m->rms_eps);
+        prepare(s, s->x, d);
+        if (m->output_k)
+            qact_quantize_k(&s->xq, s->x, d);
+        mv(s, s->logits, &m->output_mat, s->x, d, m->vocab);
+        if (cb)
+            cb(ctx, t, s->logits);
+    }
     return s->logits;
 }
