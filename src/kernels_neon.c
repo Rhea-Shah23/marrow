@@ -225,3 +225,34 @@ void neon_matvec_sub(float *out, const qmat *w, const qact *x,
 {
     matvec_impl(out, w, x, r0, r1, 0);
 }
+
+/* fp16 weights against a float vector. Four accumulators over 16 weights per
+ * step; the conversion to float is the whole cost beyond the loads. This is
+ * the unquantized baseline: it moves four times the bytes of Q4_0 per weight,
+ * so it is the reference for what quantization buys. */
+void neon_matvec_f16(float *out, const _Float16 *w, const float *x,
+                     uint32_t n_in, uint32_t r0, uint32_t r1)
+{
+    for (uint32_t r = r0; r < r1; r++) {
+        const __fp16 *row = (const __fp16 *)(w + (size_t)r * n_in);
+        float32x4_t a0 = vdupq_n_f32(0), a1 = vdupq_n_f32(0);
+        float32x4_t a2 = vdupq_n_f32(0), a3 = vdupq_n_f32(0);
+        uint32_t i = 0;
+
+        for (; i + 16 <= n_in; i += 16) {
+            const float16x8_t h0 = vld1q_f16(row + i), h1 = vld1q_f16(row + i + 8);
+
+            a0 = vfmaq_f32(a0, vcvt_f32_f16(vget_low_f16(h0)), vld1q_f32(x + i));
+            a1 = vfmaq_f32(a1, vcvt_high_f32_f16(h0), vld1q_f32(x + i + 4));
+            a2 = vfmaq_f32(a2, vcvt_f32_f16(vget_low_f16(h1)), vld1q_f32(x + i + 8));
+            a3 = vfmaq_f32(a3, vcvt_high_f32_f16(h1), vld1q_f32(x + i + 12));
+        }
+        {
+            float sum = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+
+            for (; i < n_in; i++)
+                sum += (float)row[i] * x[i];
+            out[r] = sum;
+        }
+    }
+}

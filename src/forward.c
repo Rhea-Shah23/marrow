@@ -124,13 +124,31 @@ static void mv_range(void *ctx, uint32_t b, uint32_t e)
         neon_matvec(j->out, &j->m->q, j->x, b, e);
 }
 
+typedef struct {
+    float *out;
+    const _Float16 *w;
+    const float *x;
+    uint32_t n_in;
+} f16_job;
+
+static void f16_range(void *ctx, uint32_t b, uint32_t e)
+{
+    const f16_job *j = ctx;
+
+    neon_matvec_f16(j->out, j->w, j->x, j->n_in, b, e);
+}
+
 static void mv(state *s, float *out, const matrix *w, const float *x,
                uint32_t n_in, uint32_t n_out)
 {
     mv_job job = { out, w, &s->xq };
     uint64_t t0 = s->profile ? clock_ns() : 0;
 
-    if (!w->quant)
+    if (!w->quant && w->t->type == GGML_F16 && !s->ref_kernels) {
+        f16_job fj = { out, (const _Float16 *)w->t->data, x, n_in };
+
+        pool_for(s->pool, n_out, 1, s->dynamic, f16_range, &fj);
+    } else if (!w->quant)
         ref_matvec(out, w->t, x, n_in, n_out);
     else if (s->ref_kernels)
         qref_matvec(out, &w->q, &s->xq, 0, n_out);
